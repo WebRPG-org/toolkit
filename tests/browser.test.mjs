@@ -190,3 +190,193 @@ test("analytics: navigation, engine readiness and one foreground milestone", asy
     assert.ok(events.some(e => e.name === "game_return_catalog" && e.data.gameSlug === "fixture-game" && e.data.instanceId === "fixture-instance"));
   } finally { await browser.close(); }
 });
+
+test("mobile: #webrpg-touch-controls and #webrpg-shell isolate touch, mouse, and pointer events", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    const errors = [];
+    await mount(page, errors);
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+
+    await page.evaluate(() => {
+      window.__leakedEvents = [];
+      for (const type of [
+        "touchstart", "touchmove", "touchend", "touchcancel",
+        "mousedown", "mousemove", "mouseup", "click",
+        "pointerdown", "pointermove", "pointerup", "pointercancel",
+      ]) {
+        document.addEventListener(type, (e) => window.__leakedEvents.push(e.type));
+      }
+      window.__navClicked = false;
+      document.querySelector("[data-wr-nav]").addEventListener("click", (e) => {
+        e.preventDefault();
+        window.__navClicked = true;
+      });
+    });
+
+    // Tapping #webrpg-shell > summary toggles open and leaks no raw events to document
+    const summary = page.locator("#webrpg-shell > summary");
+    await summary.tap();
+    assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), "");
+    assert.deepEqual(await page.evaluate(() => window.__leakedEvents), []);
+
+    // Link navigation inside #webrpg-shell works and leaks no raw events
+    await page.locator("[data-wr-nav]").tap();
+    assert.equal(await page.evaluate(() => window.__navClicked), true);
+    assert.deepEqual(await page.evaluate(() => window.__leakedEvents), []);
+
+    // Enabling virtual controls via menu button works and leaks no raw events
+    await page.locator('[data-wr-action="gamepad"]').tap();
+    assert.equal(await page.locator("#webrpg-touch-controls").isVisible(), true);
+    assert.deepEqual(await page.evaluate(() => window.__leakedEvents), []);
+
+    // Tapping virtual pad delivers ArrowUp keydown/keyup and leaks zero raw events to document
+    await page.evaluate(() => { window.__padEvents = []; });
+    await page.locator('[data-wr-key="up"]').tap();
+    const padEvents = await page.evaluate(() => window.__padEvents);
+    assert.ok(padEvents.some((x) => x[0] === "keydown" && x[1] === "ArrowUp" && x[2] === 38));
+    assert.ok(padEvents.some((x) => x[0] === "keyup" && x[1] === "ArrowUp"));
+    assert.deepEqual(await page.evaluate(() => window.__leakedEvents), []);
+
+    // Clicking virtual pad also leaks zero mouse/pointer/click events to document
+    await page.locator('[data-wr-key="ok"]').click();
+    assert.deepEqual(await page.evaluate(() => window.__leakedEvents), []);
+
+    // Dragging #webrpg-shell > summary still snaps to the opposite edge
+    const r = await summary.boundingBox();
+    assert.ok(r);
+    const dragTargetX = await page.evaluate(() => Math.round(window.visualViewport.width - 30));
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dragTargetX, r.y + r.height / 2 + 40, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 3000 });
+    assert.equal(await page.locator("#webrpg-shell").getAttribute("data-menu-direction"), "left");
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test("desktop: Escape closes #webrpg-shell without leaking to window, and passes through when closed", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [];
+    await mount(page, errors);
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+
+    await page.evaluate(() => {
+      window.__windowEscapes = 0;
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") window.__windowEscapes++;
+      });
+    });
+
+    // Open shell and press Escape: closes shell, focuses summary, zero Escape events reach window
+    await page.locator("#webrpg-shell > summary").click();
+    assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), "");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), null);
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector("#webrpg-shell > summary")), true);
+    assert.equal(await page.evaluate(() => window.__windowEscapes), 0);
+
+    // Press Escape while shell is closed: delivers Escape to window normally
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => window.__windowEscapes), 1);
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test("mobile: multi-touch virtual shift sets shiftKey on concurrent directional keys", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    const errors = [];
+    await mount(page, errors);
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+
+    await page.locator("#webrpg-shell > summary").tap();
+    await page.locator('[data-wr-action="gamepad"]').tap();
+    assert.equal(await page.locator("#webrpg-touch-controls").isVisible(), true);
+
+    await page.evaluate(() => {
+      window.__keyDetails = [];
+      window.__leakedEvents = [];
+      for (const type of ["keydown", "keyup"]) {
+        document.addEventListener(type, (e) =>
+          window.__keyDetails.push({ type, key: e.key, shiftKey: e.shiftKey }));
+      }
+      for (const type of [
+        "touchstart", "touchmove", "touchend", "touchcancel",
+        "mousedown", "mousemove", "mouseup", "click",
+        "pointerdown", "pointermove", "pointerup", "pointercancel",
+      ]) {
+        document.addEventListener(type, (e) => window.__leakedEvents.push(e.type));
+      }
+    });
+
+    const shiftBox = await page.locator('[data-wr-key="shift"]').boundingBox();
+    const upBox = await page.locator('[data-wr-key="up"]').boundingBox();
+    assert.ok(shiftBox && upBox);
+    const shiftPoint = { x: Math.round(shiftBox.x + shiftBox.width / 2), y: Math.round(shiftBox.y + shiftBox.height / 2), id: 1 };
+    const upPoint = { x: Math.round(upBox.x + upBox.width / 2), y: Math.round(upBox.y + upBox.height / 2), id: 2 };
+
+    const cdp = await context.newCDPSession(page);
+    // Finger 1 holds shift
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [shiftPoint] });
+    // Finger 2 presses up while finger 1 remains on shift
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [shiftPoint, upPoint] });
+    // Finger 2 releases up while finger 1 remains on shift
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [shiftPoint] });
+    // Finger 1 releases shift
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+
+    // Press up again after shift is released
+    await page.locator('[data-wr-key="up"]').tap();
+
+    const details = await page.evaluate(() => window.__keyDetails);
+    const upDowns = details.filter((e) => e.type === "keydown" && e.key === "ArrowUp");
+    assert.equal(upDowns.length, 2, JSON.stringify(details));
+    assert.equal(upDowns[0].shiftKey, true, "ArrowUp while shift is held must have shiftKey: true");
+    assert.equal(upDowns[1].shiftKey, false, "ArrowUp after shift is released must have shiftKey: false");
+    assert.deepEqual(await page.evaluate(() => window.__leakedEvents), []);
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test("analytics: trusted virtual-controller taps still record game_engaged milestone", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    await page.clock.install();
+    await page.setContent(fixture);
+    await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      window.__events = [];
+      window.insightflare = { track: (name, data) => window.__events.push({ name, data }) };
+      window.Utils = { RPGMAKER_NAME: "MZ" };
+      window.Scene_Map = class Scene_Map { isStarted() { return true; } };
+      window.SceneManager = { _scene: new window.Scene_Map() };
+    });
+    await page.addScriptTag({ path: js });
+    await page.clock.runFor(1200);
+    await page.locator("#webrpg-shell > summary").tap();
+    await page.locator('[data-wr-action="gamepad"]').tap();
+    await page.locator('[data-wr-key="up"]').tap();
+    await page.clock.runFor(62000);
+    const events = await page.evaluate(() => window.__events);
+    assert.equal(events.filter((e) => e.name === "game_ready").length, 1);
+    assert.equal(events.filter((e) => e.name === "game_engaged" && e.data.milestone === 60).length, 1);
+    await context.close();
+  } finally { await browser.close(); }
+});

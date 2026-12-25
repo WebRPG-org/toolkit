@@ -268,12 +268,24 @@
     }
     updateMenuDirection();
   });
+  for (const type of [
+    "pointerdown", "pointermove", "pointerup", "pointercancel",
+    "touchstart", "touchmove", "touchend", "touchcancel",
+    "mousedown", "mousemove", "mouseup", "click",
+  ]) {
+    shell.addEventListener(type, (e) => { e.stopPropagation(); });
+  }
   document.addEventListener("pointerdown", (e) => {
     if (shell.open && !shell.contains(e.target)) shell.open = false;
   }, true);
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && shell.open) { shell.open = false; summary.focus(); }
-  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && shell.open) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      shell.open = false;
+      summary.focus();
+    }
+  }, true);
   summary.addEventListener("click", (e) => {
     if (performance.now() < suppressClickUntil) {
       e.preventDefault(); e.stopImmediatePropagation(); suppressClickUntil = 0;
@@ -378,7 +390,7 @@
     if (!val) return;
     const e = new KeyboardEvent(down ? "keydown" : "keyup", {
       key: val[0], code: val[1], bubbles: true, cancelable: true, composed: true,
-      shiftKey: name === "shift",
+      shiftKey: pressed.has("shift"),
     });
     Object.defineProperty(e, "keyCode", { configurable: true, get: () => val[2] });
     Object.defineProperty(e, "which", { configurable: true, get: () => val[2] });
@@ -421,6 +433,7 @@
   }
   if (controls) {
     controls.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
       if (!padEnabled || (e.pointerType === "mouse" && e.button !== 0)) return;
       const key = e.target.closest("[data-wr-key]");
       if (!key) return;
@@ -430,6 +443,7 @@
       try { controls.setPointerCapture(e.pointerId); } catch {}
     });
     controls.addEventListener("pointermove", (e) => {
+      e.stopPropagation();
       if (!pointers.has(e.pointerId)) return;
       e.preventDefault();
       const prev = pointers.get(e.pointerId);
@@ -441,6 +455,7 @@
       pointers.set(e.pointerId,next);
     });
     function finishPointer(e) {
+      e.stopPropagation();
       if (!pointers.has(e.pointerId)) return;
       e.preventDefault();
       const key = pointers.get(e.pointerId);
@@ -450,6 +465,16 @@
     }
     controls.addEventListener("pointerup",finishPointer);
     controls.addEventListener("pointercancel",finishPointer);
+    for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
+      controls.addEventListener(type, (e) => {
+        if (!padEnabled) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }, { passive: false });
+    }
+    for (const type of ["mousedown", "mousemove", "mouseup", "click"]) {
+      controls.addEventListener(type, (e) => { e.stopPropagation(); });
+    }
     controls.addEventListener("lostpointercapture", (e) => {
       if (!pointers.has(e.pointerId)) return;
       const name = pointers.get(e.pointerId); pointers.delete(e.pointerId);
