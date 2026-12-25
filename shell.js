@@ -1,6 +1,7 @@
-/* WebRPG Game Shell v1 — classic synchronous script, no dependencies. */
+/* WebRPG Game Shell v1 — classic script (supports defer), no dependencies. */
 (() => {
   "use strict";
+  function init() {
   const shell = document.getElementById("webrpg-shell");
   if (!shell || shell.dataset.wrInitialized === "true") return;
   const summary = shell.querySelector(":scope > summary");
@@ -525,5 +526,11 @@
     // Never block the original game if a browser API behaves unexpectedly.
     console.warn("[WebRPG] Game Shell init failed:",err);
     dock("left");
+  }
+  }
+  if (!document.getElementById("webrpg-shell") && document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init, { once: true });
+  } else {
+    init();
   }
 })();
