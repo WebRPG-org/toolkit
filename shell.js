@@ -323,7 +323,31 @@
 
   // Basic tool: fullscreen the DOCUMENT, not the canvas alone, so the shell
   // and virtual controls remain inside the browser's fullscreen element.
-  function fullScreenActive() { return document.fullscreenElement === document.documentElement; }
+  function fullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+  function fullscreenSupported() {
+    const enabled = document.fullscreenEnabled ?? document.webkitFullscreenEnabled;
+    if (!enabled) return false;
+    const root = document.documentElement;
+    const canEnter = typeof root?.requestFullscreen === "function" ||
+      typeof root?.webkitRequestFullscreen === "function";
+    const canExit = typeof document.exitFullscreen === "function" ||
+      typeof document.webkitExitFullscreen === "function";
+    return canEnter && canExit;
+  }
+  function enterFullscreen() {
+    const root = document.documentElement;
+    if (typeof root?.requestFullscreen === "function") return root.requestFullscreen();
+    if (typeof root?.webkitRequestFullscreen === "function") return root.webkitRequestFullscreen();
+    return Promise.reject(new Error("Fullscreen unsupported"));
+  }
+  function exitFullscreen() {
+    if (typeof document.exitFullscreen === "function") return document.exitFullscreen();
+    if (typeof document.webkitExitFullscreen === "function") return document.webkitExitFullscreen();
+    return Promise.reject(new Error("Fullscreen unsupported"));
+  }
+  function fullScreenActive() { return Boolean(fullscreenElement()); }
   function updateFullscreen() {
     if (!fullscreenButton) return;
     const active = fullScreenActive();
@@ -335,20 +359,20 @@
     if (text) text.textContent = caption;
   }
   if (fullscreenButton) {
-    fullscreenButton.hidden = false;
+    fullscreenButton.hidden = !fullscreenSupported();
     fullscreenButton.addEventListener("click", async () => {
       shell.open = false;
       const wasActive = fullScreenActive();
       try {
-        if (fullScreenActive()) await document.exitFullscreen();
-        else if (!document.fullscreenElement && document.documentElement.requestFullscreen)
-          await document.documentElement.requestFullscreen();
+        if (wasActive) await exitFullscreen();
+        else await enterFullscreen();
       } catch { notify("Fullscreen unavailable in this browser"); }
       const active = fullScreenActive();
       track("game_fullscreen", { enabled: active, success: active !== wasActive });
       updateFullscreen();
     });
     document.addEventListener("fullscreenchange", updateFullscreen);
+    document.addEventListener("webkitfullscreenchange", updateFullscreen);
     updateFullscreen();
   }
 
@@ -464,6 +488,7 @@
     window.addEventListener("pagehide",releaseAll);
     document.addEventListener("visibilitychange",() => { if (document.hidden) releaseAll(); });
     document.addEventListener("fullscreenchange",releaseAll);
+    document.addEventListener("webkitfullscreenchange",releaseAll);
   }
   function updateMobile() {
     const mobile = isMobile();
@@ -495,8 +520,8 @@
     const landscape = (screen.orientation?.type || "").startsWith("landscape");
     requestedOrientation = landscape ? "portrait" : "landscape";
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen)
-        await document.documentElement.requestFullscreen();
+      if (!fullscreenElement() && fullscreenSupported())
+        await enterFullscreen();
       await screen.orientation.lock(requestedOrientation);
       track("game_rotation", { success: true, orientation: requestedOrientation });
     } catch {
@@ -506,11 +531,13 @@
     updateRotation();
   });
   screen.orientation?.addEventListener?.("change",updateRotation);
-  document.addEventListener("fullscreenchange", () => {
-    if (!document.fullscreenElement && screen.orientation?.unlock) {
+  function unlockOrientationOnFullscreenExit() {
+    if (!fullscreenElement() && screen.orientation?.unlock) {
       try { screen.orientation.unlock(); } catch {}
     }
-  });
+  }
+  document.addEventListener("fullscreenchange", unlockOrientationOnFullscreenExit);
+  document.addEventListener("webkitfullscreenchange", unlockOrientationOnFullscreenExit);
   function syncViewport() {
     updateMobile();
     if (phase === "docked") {

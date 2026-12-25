@@ -190,3 +190,186 @@ test("analytics: navigation, engine readiness and one foreground milestone", asy
     assert.ok(events.some(e => e.name === "game_return_catalog" && e.data.gameSlug === "fixture-game" && e.data.instanceId === "fixture-instance"));
   } finally { await browser.close(); }
 });
+
+test("fullscreen: hides button when fullscreenEnabled is false (iOS / restricted iframe)", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setContent(fixture);
+    await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => false });
+      Object.defineProperty(document.documentElement, "requestFullscreen", { configurable: true, value: undefined });
+    });
+    await page.addScriptTag({ path: js });
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+    await page.locator("#webrpg-shell > summary").click();
+    const fsButton = page.locator('[data-wr-action="fullscreen"]');
+    assert.equal(await fsButton.evaluate((el) => el.hidden), true);
+    assert.equal(await fsButton.isVisible(), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test("fullscreen: supports WebKit-prefixed enter, exit and webkitfullscreenchange without Promise", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setContent(fixture);
+    await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      let webkitEl = null;
+      window.__webkitStats = { enter: 0, exit: 0 };
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => undefined });
+      Object.defineProperty(document, "webkitFullscreenEnabled", { configurable: true, get: () => true });
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => null });
+      Object.defineProperty(document, "webkitFullscreenElement", { configurable: true, get: () => webkitEl });
+      Object.defineProperty(document.documentElement, "requestFullscreen", { configurable: true, value: undefined });
+      Object.defineProperty(document, "exitFullscreen", { configurable: true, value: undefined });
+      Object.defineProperty(document.documentElement, "webkitRequestFullscreen", {
+        configurable: true,
+        value: () => {
+          window.__webkitStats.enter += 1;
+          setTimeout(() => {
+            webkitEl = document.documentElement;
+            document.dispatchEvent(new Event("webkitfullscreenchange"));
+          }, 0);
+          return undefined;
+        },
+      });
+      Object.defineProperty(document, "webkitExitFullscreen", {
+        configurable: true,
+        value: () => {
+          window.__webkitStats.exit += 1;
+          setTimeout(() => {
+            webkitEl = null;
+            document.dispatchEvent(new Event("webkitfullscreenchange"));
+          }, 0);
+          return undefined;
+        },
+      });
+    });
+    await page.addScriptTag({ path: js });
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+
+    const fsButton = page.locator('[data-wr-action="fullscreen"]');
+    const notice = page.locator(".wr-notice");
+    await page.locator("#webrpg-shell > summary").click();
+    assert.equal(await fsButton.isVisible(), true);
+    assert.equal(await fsButton.getAttribute("aria-pressed"), "false");
+
+    await fsButton.click();
+    await page.waitForFunction(() =>
+      document.querySelector('[data-wr-action="fullscreen"]').getAttribute("aria-pressed") === "true"
+    );
+    assert.equal(await fsButton.getAttribute("aria-label"), "Exit fullscreen");
+    assert.equal(await notice.evaluate((el) => el.hidden), true);
+
+    await page.locator("#webrpg-shell > summary").click();
+    await fsButton.click();
+    await page.waitForFunction(() =>
+      document.querySelector('[data-wr-action="fullscreen"]').getAttribute("aria-pressed") === "false"
+    );
+    assert.equal(await fsButton.getAttribute("aria-label"), "Enter fullscreen");
+    assert.equal(await notice.evaluate((el) => el.hidden), true);
+    assert.deepEqual(await page.evaluate(() => window.__webkitStats), { enter: 1, exit: 1 });
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test("fullscreen: exits active game canvas fullscreen cleanly", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setContent(fixture);
+    await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.id = "GameCanvas";
+      document.getElementById("game").appendChild(canvas);
+      let fsEl = canvas;
+      window.__exitCalls = 0;
+      window.__fsEvents = [];
+      window.insightflare = { track: (name, data) => window.__fsEvents.push({ name, data }) };
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => true });
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fsEl });
+      Object.defineProperty(document, "exitFullscreen", {
+        configurable: true,
+        value: async () => {
+          window.__exitCalls += 1;
+          fsEl = null;
+          document.dispatchEvent(new Event("fullscreenchange"));
+        },
+      });
+    });
+    await page.addScriptTag({ path: js });
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+
+    const fsButton = page.locator('[data-wr-action="fullscreen"]');
+    assert.equal(await fsButton.getAttribute("aria-pressed"), "true");
+    assert.equal(await fsButton.getAttribute("aria-label"), "Exit fullscreen");
+
+    await page.locator("#webrpg-shell > summary").click();
+    await fsButton.click();
+    assert.equal(await page.evaluate(() => window.__exitCalls), 1);
+    assert.equal(await fsButton.getAttribute("aria-pressed"), "false");
+    assert.equal(await fsButton.getAttribute("aria-label"), "Enter fullscreen");
+    assert.equal(await page.locator(".wr-notice").evaluate((el) => el.hidden), true);
+    const fsEvent = await page.evaluate(() => window.__fsEvents.find((e) => e.name === "game_fullscreen"));
+    assert.equal(fsEvent?.data.enabled, false);
+    assert.equal(fsEvent?.data.success, true);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test("fullscreen: displays notice and tracks failure when requestFullscreen rejects", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setContent(fixture);
+    await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      window.__fsEvents = [];
+      window.insightflare = { track: (name, data) => window.__fsEvents.push({ name, data }) };
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => true });
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => null });
+      Object.defineProperty(document.documentElement, "requestFullscreen", {
+        configurable: true,
+        value: () => Promise.reject(new Error("Fullscreen denied")),
+      });
+      Object.defineProperty(document, "exitFullscreen", {
+        configurable: true,
+        value: () => Promise.resolve(),
+      });
+    });
+    await page.addScriptTag({ path: js });
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+
+    await page.locator("#webrpg-shell > summary").click();
+    await page.locator('[data-wr-action="fullscreen"]').click();
+
+    const notice = page.locator(".wr-notice");
+    assert.equal(await notice.evaluate((el) => el.hidden), false);
+    assert.equal(await notice.textContent(), "Fullscreen unavailable in this browser");
+    const fsEvent = await page.evaluate(() => window.__fsEvents.find((e) => e.name === "game_fullscreen"));
+    assert.equal(fsEvent?.data.enabled, false);
+    assert.equal(fsEvent?.data.success, false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
