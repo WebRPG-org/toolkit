@@ -274,13 +274,128 @@
     }
     updateMenuDirection();
   });
-  for (const type of [
-    "pointerdown", "pointermove", "pointerup", "pointercancel",
-    "touchstart", "touchmove", "touchend", "touchcancel",
-    "mousedown", "mousemove", "mouseup", "click",
-  ]) {
-    shell.addEventListener(type, (e) => { e.stopPropagation(); });
+  // Isolate overlay input by gesture origin:
+  // - Gestures starting inside #webrpg-shell or #webrpg-touch-controls stay
+  //   isolated even if they drag, release, or cancel over the game.
+  // - Gestures starting outside the overlay forward move and terminal/cancel
+  //   events through overlay roots so game listeners (e.g. RPG Maker
+  //   TouchInput._mousePressed) never get stuck.
+  const isOverlayTarget = (target) =>
+    target instanceof Node && (shell.contains(target) || Boolean(controls && controls.contains(target)));
+  const pointerOrigins = new Map();
+  const touchOrigins = new Map();
+  let mouseOrigin = null, suppressOverlayClick = false, suppressClickTimer = 0;
+
+  function resetGestureOrigins() {
+    pointerOrigins.clear();
+    touchOrigins.clear();
+    mouseOrigin = null;
+    suppressOverlayClick = false;
+    clearTimeout(suppressClickTimer);
   }
+  function touchIds(e) {
+    const list = e.changedTouches;
+    return list && list.length ? Array.from(list, (t) => t.identifier) : [null];
+  }
+  function recordTouchOrigin(e, origin) {
+    for (const id of touchIds(e)) touchOrigins.set(id, origin);
+  }
+  function inspectTouchOrigin(e, clear = false) {
+    let hasOutside = false, hasOverlay = false;
+    for (const id of touchIds(e)) {
+      const origin = touchOrigins.get(id);
+      if (origin === "outside") hasOutside = true;
+      else if (origin === "overlay") hasOverlay = true;
+      if (clear) touchOrigins.delete(id);
+    }
+    return { hasOutside, hasOverlay };
+  }
+  function shouldIsolatePointer(e, terminal = false) {
+    const origin = pointerOrigins.get(e.pointerId);
+    if (terminal) pointerOrigins.delete(e.pointerId);
+    return origin !== "outside";
+  }
+  function shouldIsolateMouse(e, terminal = false) {
+    if (e.type === "mousemove" && e.isTrusted && e.buttons === 0 && mouseOrigin !== null) {
+      mouseOrigin = null;
+    }
+    const origin = mouseOrigin;
+    if (terminal) mouseOrigin = null;
+    return origin !== "outside";
+  }
+  function shouldIsolateTouch(e, terminal = false) {
+    return !inspectTouchOrigin(e, terminal).hasOutside;
+  }
+
+  document.addEventListener("pointerdown", (e) => {
+    suppressOverlayClick = false;
+    pointerOrigins.set(e.pointerId, isOverlayTarget(e.target) ? "overlay" : "outside");
+  }, true);
+  for (const type of ["pointermove", "pointerup", "pointercancel"]) {
+    const terminal = type !== "pointermove";
+    document.addEventListener(type, (e) => {
+      if (isOverlayTarget(e.target)) return;
+      const origin = pointerOrigins.get(e.pointerId);
+      if (terminal) pointerOrigins.delete(e.pointerId);
+      if (origin === "overlay") e.stopPropagation();
+    }, true);
+  }
+  document.addEventListener("mousedown", (e) => {
+    suppressOverlayClick = false;
+    mouseOrigin = isOverlayTarget(e.target) ? "overlay" : "outside";
+  }, true);
+  for (const type of ["mousemove", "mouseup"]) {
+    const terminal = type === "mouseup";
+    document.addEventListener(type, (e) => {
+      if (e.type === "mousemove" && e.isTrusted && e.buttons === 0 && mouseOrigin !== null) {
+        mouseOrigin = null;
+      }
+      if (isOverlayTarget(e.target)) return;
+      const origin = mouseOrigin;
+      if (terminal) mouseOrigin = null;
+      if (origin === "overlay") {
+        if (terminal) {
+          suppressOverlayClick = true;
+          clearTimeout(suppressClickTimer);
+          suppressClickTimer = setTimeout(() => { suppressOverlayClick = false; }, 0);
+        }
+        e.stopPropagation();
+      }
+    }, true);
+  }
+  document.addEventListener("click", (e) => {
+    if (!suppressOverlayClick) return;
+    suppressOverlayClick = false;
+    clearTimeout(suppressClickTimer);
+    if (!isOverlayTarget(e.target)) e.stopPropagation();
+  }, true);
+  document.addEventListener("keydown", () => { suppressOverlayClick = false; }, true);
+  document.addEventListener("touchstart", (e) => {
+    suppressOverlayClick = false;
+    recordTouchOrigin(e, isOverlayTarget(e.target) ? "overlay" : "outside");
+  }, true);
+  for (const type of ["touchmove", "touchend", "touchcancel"]) {
+    const terminal = type !== "touchmove";
+    document.addEventListener(type, (e) => {
+      if (isOverlayTarget(e.target)) return;
+      const { hasOutside, hasOverlay } = inspectTouchOrigin(e, terminal);
+      if (hasOverlay && !hasOutside) e.stopPropagation();
+    }, true);
+  }
+  window.addEventListener("blur", resetGestureOrigins);
+
+  shell.addEventListener("pointerdown", (e) => { e.stopPropagation(); });
+  shell.addEventListener("pointermove", (e) => { if (shouldIsolatePointer(e)) e.stopPropagation(); });
+  shell.addEventListener("pointerup", (e) => { if (shouldIsolatePointer(e, true)) e.stopPropagation(); });
+  shell.addEventListener("pointercancel", (e) => { if (shouldIsolatePointer(e, true)) e.stopPropagation(); });
+  shell.addEventListener("touchstart", (e) => { e.stopPropagation(); });
+  shell.addEventListener("touchmove", (e) => { if (shouldIsolateTouch(e)) e.stopPropagation(); });
+  shell.addEventListener("touchend", (e) => { if (shouldIsolateTouch(e, true)) e.stopPropagation(); });
+  shell.addEventListener("touchcancel", (e) => { if (shouldIsolateTouch(e, true)) e.stopPropagation(); });
+  shell.addEventListener("mousedown", (e) => { e.stopPropagation(); });
+  shell.addEventListener("mousemove", (e) => { if (shouldIsolateMouse(e)) e.stopPropagation(); });
+  shell.addEventListener("mouseup", (e) => { if (shouldIsolateMouse(e, true)) e.stopPropagation(); });
+  shell.addEventListener("click", (e) => { if (mouseOrigin !== "outside") e.stopPropagation(); });
   document.addEventListener("pointerdown", (e) => {
     if (shell.open && !shell.contains(e.target)) shell.open = false;
   }, true);
@@ -449,7 +564,7 @@
       try { controls.setPointerCapture(e.pointerId); } catch {}
     });
     controls.addEventListener("pointermove", (e) => {
-      e.stopPropagation();
+      if (shouldIsolatePointer(e)) e.stopPropagation();
       if (!pointers.has(e.pointerId)) return;
       e.preventDefault();
       const prev = pointers.get(e.pointerId);
@@ -461,7 +576,7 @@
       pointers.set(e.pointerId,next);
     });
     function finishPointer(e) {
-      e.stopPropagation();
+      if (shouldIsolatePointer(e, true)) e.stopPropagation();
       if (!pointers.has(e.pointerId)) return;
       e.preventDefault();
       const key = pointers.get(e.pointerId);
@@ -472,15 +587,18 @@
     controls.addEventListener("pointerup",finishPointer);
     controls.addEventListener("pointercancel",finishPointer);
     for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
+      const terminal = type === "touchend" || type === "touchcancel";
       controls.addEventListener(type, (e) => {
         if (!padEnabled) return;
+        if (!shouldIsolateTouch(e, terminal)) return;
         e.preventDefault();
         e.stopPropagation();
       }, { passive: false });
     }
-    for (const type of ["mousedown", "mousemove", "mouseup", "click"]) {
-      controls.addEventListener(type, (e) => { e.stopPropagation(); });
-    }
+    controls.addEventListener("mousedown", (e) => { e.stopPropagation(); });
+    controls.addEventListener("mousemove", (e) => { if (shouldIsolateMouse(e)) e.stopPropagation(); });
+    controls.addEventListener("mouseup", (e) => { if (shouldIsolateMouse(e, true)) e.stopPropagation(); });
+    controls.addEventListener("click", (e) => { if (mouseOrigin !== "outside") e.stopPropagation(); });
     controls.addEventListener("lostpointercapture", (e) => {
       if (!pointers.has(e.pointerId)) return;
       const name = pointers.get(e.pointerId); pointers.delete(e.pointerId);

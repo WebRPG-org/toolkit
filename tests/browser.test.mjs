@@ -434,3 +434,240 @@ test("analytics: trusted virtual-controller taps still record game_engaged miles
     await context.close();
   } finally { await browser.close(); }
 });
+
+test("desktop: cross-boundary gestures isolate by origin (RPG Maker MV TouchInput and drag-to-snap)", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [];
+    await mount(page, errors);
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+
+    await page.evaluate(() => {
+      window.__touchInput = { _mousePressed: false, pointers: new Set(), events: [] };
+      document.addEventListener("mousedown", (e) => {
+        window.__touchInput._mousePressed = true;
+        window.__touchInput.events.push(e.type);
+      });
+      document.addEventListener("mouseup", (e) => {
+        window.__touchInput._mousePressed = false;
+        window.__touchInput.events.push(e.type);
+      });
+      document.addEventListener("pointerdown", (e) => {
+        window.__touchInput.pointers.add(e.pointerId);
+        window.__touchInput.events.push(e.type);
+      });
+      document.addEventListener("pointerup", (e) => {
+        window.__touchInput.pointers.delete(e.pointerId);
+        window.__touchInput.events.push(e.type);
+      });
+      document.addEventListener("pointercancel", (e) => {
+        window.__touchInput.pointers.delete(e.pointerId);
+        window.__touchInput.events.push(e.type);
+      });
+      for (const type of ["mousemove", "pointermove", "click"]) {
+        document.addEventListener(type, (e) => window.__touchInput.events.push(e.type));
+      }
+    });
+
+    const summary = page.locator("#webrpg-shell > summary");
+    const box = await summary.boundingBox();
+    assert.ok(box);
+    const shellX = box.x + box.width / 2;
+    const shellY = box.y + box.height / 2;
+
+    // Direction 1 (Game -> #webrpg-shell): press in game, drag onto shell, release
+    await page.mouse.move(500, 250);
+    await page.mouse.down();
+    assert.equal(await page.evaluate(() => window.__touchInput._mousePressed), true);
+    await page.mouse.move(shellX, shellY, { steps: 8 });
+    await page.mouse.up();
+    const afterGameToShell = await page.evaluate(() => ({
+      mousePressed: window.__touchInput._mousePressed,
+      activePointers: window.__touchInput.pointers.size,
+      events: window.__touchInput.events,
+    }));
+    assert.equal(afterGameToShell.mousePressed, false, "RPG Maker _mousePressed must clear on release over #webrpg-shell");
+    assert.equal(afterGameToShell.activePointers, 0, "active pointer must clear on release over #webrpg-shell");
+    assert.ok(afterGameToShell.events.includes("mouseup"));
+    assert.ok(afterGameToShell.events.includes("pointerup"));
+
+    // Direction 1 cancellation (Game -> #webrpg-shell): pointerdown in game, pointercancel on shell
+    await page.evaluate(() => {
+      window.__touchInput.events = [];
+      const game = document.getElementById("game");
+      const target = document.querySelector("#webrpg-shell > summary");
+      game.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 41, pointerType: "mouse" }));
+      target.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 41, pointerType: "mouse" }));
+    });
+    assert.equal(await page.evaluate(() => window.__touchInput.pointers.has(41)), false);
+    assert.deepEqual(await page.evaluate(() => window.__touchInput.events), ["pointerdown", "pointercancel"]);
+
+    // Direction 2 (#webrpg-shell -> Game): drag docked summary across #game to snap
+    await page.evaluate(() => { window.__touchInput.events = []; });
+    await page.mouse.move(shellX, shellY);
+    await page.mouse.down();
+    await page.mouse.move(1040, 110, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 3000 });
+    assert.equal(await page.locator("#webrpg-shell").getAttribute("data-menu-direction"), "left");
+    assert.deepEqual(await page.evaluate(() => window.__touchInput.events), []);
+    assert.equal(await page.evaluate(() => window.__touchInput._mousePressed), false);
+
+    // Direction 2 (#webrpg-shell open menu -> Game without pointer capture + pointercancel on game)
+    await summary.click();
+    assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), "");
+    await page.evaluate(() => { window.__touchInput.events = []; });
+    const navBox = await page.locator("#webrpg-shell .wr-menu").boundingBox();
+    assert.ok(navBox);
+    await page.mouse.move(navBox.x + 8, navBox.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(500, 300, { steps: 6 });
+    await page.mouse.up();
+    await page.evaluate(() => {
+      const target = document.querySelector("#webrpg-shell");
+      const game = document.getElementById("game");
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 42, pointerType: "mouse" }));
+      game.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 42, pointerType: "mouse" }));
+      // Unpaired/idle terminal events on overlay must remain isolated (no blanket leak)
+      target.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 99, pointerType: "mouse" }));
+    });
+    assert.deepEqual(await page.evaluate(() => window.__touchInput.events), []);
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test("mobile: cross-boundary touch/pointer release and cancellation across overlays", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    const errors = [];
+    await mount(page, errors);
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
+
+    await page.locator("#webrpg-shell > summary").tap();
+    await page.locator('[data-wr-action="gamepad"]').tap();
+    assert.equal(await page.locator("#webrpg-touch-controls").isVisible(), true);
+
+    await page.evaluate(() => {
+      window.__gameInput = {
+        mousePressed: false,
+        touches: new Set(),
+        pointers: new Set(),
+        events: [],
+      };
+      document.addEventListener("mousedown", (e) => {
+        window.__gameInput.mousePressed = true;
+        window.__gameInput.events.push(e.type);
+      });
+      document.addEventListener("mouseup", (e) => {
+        window.__gameInput.mousePressed = false;
+        window.__gameInput.events.push(e.type);
+      });
+      document.addEventListener("pointerdown", (e) => {
+        window.__gameInput.pointers.add(e.pointerId);
+        window.__gameInput.events.push(e.type);
+      });
+      for (const type of ["pointerup", "pointercancel"]) {
+        document.addEventListener(type, (e) => {
+          window.__gameInput.pointers.delete(e.pointerId);
+          window.__gameInput.events.push(e.type);
+        });
+      }
+      document.addEventListener("touchstart", (e) => {
+        for (const t of e.changedTouches) window.__gameInput.touches.add(t.identifier);
+        window.__gameInput.events.push(e.type);
+      });
+      for (const type of ["touchend", "touchcancel"]) {
+        document.addEventListener(type, (e) => {
+          for (const t of e.changedTouches) window.__gameInput.touches.delete(t.identifier);
+          window.__gameInput.events.push(e.type);
+        });
+      }
+      for (const type of ["mousemove", "pointermove", "touchmove", "click"]) {
+        document.addEventListener(type, (e) => window.__gameInput.events.push(e.type));
+      }
+    });
+
+    const upBox = await page.locator('[data-wr-key="up"]').boundingBox();
+    const okBox = await page.locator('[data-wr-key="ok"]').boundingBox();
+    assert.ok(upBox && okBox);
+
+    // Direction 1 (Game -> #webrpg-touch-controls): mouse press in game, drag onto D-pad, release
+    await page.evaluate(() => { window.__padEvents = []; window.__gameInput.events = []; });
+    await page.mouse.move(195, 220);
+    await page.mouse.down();
+    await page.mouse.move(upBox.x + upBox.width / 2, upBox.y + upBox.height / 2, { steps: 6 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.__gameInput.mousePressed), false);
+    assert.equal(await page.evaluate(() => window.__gameInput.pointers.size), 0);
+    assert.ok(await page.evaluate(() => window.__gameInput.events.includes("mouseup")));
+    assert.ok(await page.evaluate(() => window.__gameInput.events.includes("pointerup")));
+    assert.deepEqual(await page.evaluate(() => window.__padEvents), [], "outside-origin drag onto D-pad must not trigger virtual key");
+
+    // Direction 1 touch release & cancel (Game -> #webrpg-shell and #webrpg-touch-controls)
+    await page.evaluate(() => {
+      window.__gameInput.events = [];
+      const game = document.getElementById("game");
+      const shellEl = document.getElementById("webrpg-shell");
+      const okBtn = document.querySelector('[data-wr-key="ok"]');
+      const t1 = new Touch({ identifier: 10, target: game, clientX: 195, clientY: 220 });
+      game.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t1], changedTouches: [t1] }));
+      shellEl.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], changedTouches: [t1] }));
+
+      const t2 = new Touch({ identifier: 11, target: game, clientX: 195, clientY: 220 });
+      game.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t2], changedTouches: [t2] }));
+      okBtn.dispatchEvent(new TouchEvent("touchcancel", { bubbles: true, cancelable: true, touches: [], changedTouches: [t2] }));
+
+      game.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 51, pointerType: "touch" }));
+      okBtn.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 51, pointerType: "touch" }));
+    });
+    assert.equal(await page.evaluate(() => window.__gameInput.touches.size), 0);
+    assert.equal(await page.evaluate(() => window.__gameInput.pointers.size), 0);
+    assert.deepEqual(
+      await page.evaluate(() => window.__gameInput.events),
+      ["touchstart", "touchend", "touchstart", "touchcancel", "pointerdown", "pointercancel"],
+    );
+
+    // Direction 2 (#webrpg-touch-controls -> Game): mouse press on D-pad, drag out to game, release
+    await page.evaluate(() => { window.__padEvents = []; window.__gameInput.events = []; });
+    await page.mouse.move(upBox.x + upBox.width / 2, upBox.y + upBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(195, 220, { steps: 6 });
+    await page.mouse.up();
+    const padAfterDragOut = await page.evaluate(() => window.__padEvents);
+    assert.ok(padAfterDragOut.some((x) => x[0] === "keydown" && x[1] === "ArrowUp"));
+    assert.ok(padAfterDragOut.some((x) => x[0] === "keyup" && x[1] === "ArrowUp"));
+    assert.deepEqual(await page.evaluate(() => window.__gameInput.events), []);
+
+    // Direction 2 touch cancellation on virtual controls via CDP + cross-boundary touchcancel/pointercancel
+    await page.evaluate(() => { window.__padEvents = []; window.__gameInput.events = []; });
+    const cdp = await context.newCDPSession(page);
+    const okPoint = { x: Math.round(okBox.x + okBox.width / 2), y: Math.round(okBox.y + okBox.height / 2), id: 7 };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [okPoint] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    const padAfterCancel = await page.evaluate(() => window.__padEvents);
+    assert.ok(padAfterCancel.some((x) => x[0] === "keydown" && x[1] === "Enter"));
+    assert.ok(padAfterCancel.some((x) => x[0] === "keyup" && x[1] === "Enter"), "virtual key must release on touchCancel");
+    assert.deepEqual(await page.evaluate(() => window.__gameInput.events), []);
+
+    await page.evaluate(() => {
+      const game = document.getElementById("game");
+      const okBtn = document.querySelector('[data-wr-key="ok"]');
+      const t3 = new Touch({ identifier: 22, target: okBtn, clientX: 300, clientY: 700 });
+      okBtn.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [t3], changedTouches: [t3] }));
+      game.dispatchEvent(new TouchEvent("touchcancel", { bubbles: true, cancelable: true, touches: [], changedTouches: [t3] }));
+      okBtn.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 52, pointerType: "touch" }));
+      game.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 52, pointerType: "touch" }));
+    });
+    assert.deepEqual(await page.evaluate(() => window.__gameInput.events), []);
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
