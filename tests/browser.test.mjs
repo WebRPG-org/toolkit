@@ -191,6 +191,60 @@ test("analytics: navigation, engine readiness and one foreground milestone", asy
   } finally { await browser.close(); }
 });
 
+test("storage: SecurityError on sessionStorage.getItem still docks without errors", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [], warnings = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (msg) => { if (msg.type() === "warning") warnings.push(msg.text()); });
+    await page.route("https://webrpg.test/", (route) =>
+      route.fulfill({ contentType: "text/html", body: fixture }));
+    await page.goto("https://webrpg.test/");
+    await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      window.__getItemCalls = 0;
+      Storage.prototype.getItem = () => {
+        window.__getItemCalls++;
+        throw new DOMException("Access denied", "SecurityError");
+      };
+    });
+    await page.addScriptTag({ path: js });
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", undefined, { timeout: 5500 });
+    assert.ok(await page.evaluate(() => window.__getItemCalls) >= 1);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(warnings, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test("storage: QuotaExceededError on sessionStorage.setItem still docks without errors", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.route("https://webrpg.test/", (route) =>
+      route.fulfill({ contentType: "text/html", body: fixture }));
+    await page.goto("https://webrpg.test/");
+    await page.addStyleTag({ path: css });
+    await page.evaluate(() => {
+      window.__setItemCalls = 0;
+      Storage.prototype.setItem = () => {
+        window.__setItemCalls++;
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      };
+    });
+    await page.addScriptTag({ path: js });
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", undefined, { timeout: 5500 });
+    assert.ok(await page.evaluate(() => window.__setItemCalls) >= 1);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
 test("mobile: #webrpg-touch-controls and #webrpg-shell isolate touch, mouse, and pointer events", async () => {
   const browser = await launch();
   try {
