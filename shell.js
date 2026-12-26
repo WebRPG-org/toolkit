@@ -239,16 +239,22 @@
       resetRect(); setPhase("docked"); shell.dataset.wrWasIntro = "no";
     };
   }
+  function readSession(key) {
+    try { return sessionStorage.getItem(key); } catch { return null; }
+  }
+  function writeSession(key, value) {
+    try { sessionStorage.setItem(key, value); } catch {}
+  }
   function playIntro() {
     stopAnimations();
     shell.open = false; side = "left"; resetRect();
     shell.dataset.wrWasIntro = "yes"; setPhase("intro");
-    if (reducedMotion.matches || sessionStorage.getItem("webrpg-shell-intro") === "done") {
+    if (reducedMotion.matches || readSession("webrpg-shell-intro") === "done") {
       dock("left"); return;
     }
     timer = setTimeout(() => {
       if (shell.open || phase !== "intro") return;
-      sessionStorage.setItem("webrpg-shell-intro", "done");
+      writeSession("webrpg-shell-intro", "done");
       animateDock();
     }, 640);
   }
