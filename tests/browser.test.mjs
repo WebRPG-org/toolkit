@@ -966,3 +966,122 @@ test("mobile: cross-boundary touch/pointer release and cancellation across overl
     await context.close();
   } finally { await browser.close(); }
 });
+
+test("desktop: interleaved multi-button mouse gestures preserve per-button ownership", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [];
+    await mount(page, errors);
+    await page.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", undefined, { timeout: 5500 });
+
+    await page.evaluate(() => {
+      window.__mvInput = { _mousePressed: false, _rightPressed: false, events: [] };
+      document.addEventListener("mousedown", (e) => {
+        if (e.button === 0) window.__mvInput._mousePressed = true;
+        if (e.button === 2) window.__mvInput._rightPressed = true;
+        window.__mvInput.events.push({ type: e.type, button: e.button });
+      });
+      document.addEventListener("mouseup", (e) => {
+        if (e.button === 0) window.__mvInput._mousePressed = false;
+        if (e.button === 2) window.__mvInput._rightPressed = false;
+        window.__mvInput.events.push({ type: e.type, button: e.button });
+      });
+      for (const type of ["click", "auxclick"]) {
+        document.addEventListener(type, (e) => {
+          window.__mvInput.events.push({ type: e.type, button: e.button });
+        });
+      }
+    });
+
+    const summary = page.locator("#webrpg-shell > summary");
+    const box = await summary.boundingBox();
+    assert.ok(box);
+    const shellX = box.x + box.width / 2;
+    const shellY = box.y + box.height / 2;
+
+    // Scenario 1: left mousedown in game -> drag onto toolbar -> right mousedown/up on toolbar -> left mouseup on toolbar
+    await page.mouse.move(500, 250);
+    await page.mouse.down({ button: "left" });
+    assert.equal(await page.evaluate(() => window.__mvInput._mousePressed), true);
+    await page.mouse.move(shellX, shellY, { steps: 6 });
+    await page.mouse.down({ button: "right" });
+    await page.mouse.up({ button: "right" });
+    const midState = await page.evaluate(() => ({
+      mousePressed: window.__mvInput._mousePressed,
+      rightPressed: window.__mvInput._rightPressed,
+      events: window.__mvInput.events,
+    }));
+    assert.equal(midState.mousePressed, true, "left button should still be pressed after toolbar right-click");
+    assert.equal(midState.rightPressed, false, "toolbar right mousedown must not leak to game");
+    assert.equal(midState.events.some((e) => e.button === 2), false, "no right-button events may leak from toolbar");
+
+    await page.mouse.up({ button: "left" });
+    const afterLeftUp = await page.evaluate(() => ({
+      mousePressed: window.__mvInput._mousePressed,
+      events: window.__mvInput.events,
+    }));
+    assert.equal(afterLeftUp.mousePressed, false, "left mouseup on toolbar must forward and clear MV _mousePressed");
+    assert.ok(afterLeftUp.events.some((e) => e.type === "mouseup" && e.button === 0));
+    assert.equal(afterLeftUp.events.some((e) => e.button === 2), false, "toolbar right-button events must stay isolated");
+
+    // Scenario 2: right mousedown in game -> drag onto toolbar -> left click on toolbar -> right mouseup on toolbar
+    await page.evaluate(() => { window.__mvInput.events = []; });
+    await page.mouse.move(500, 250);
+    await page.mouse.down({ button: "right" });
+    assert.equal(await page.evaluate(() => window.__mvInput._rightPressed), true);
+    await page.mouse.move(shellX, shellY, { steps: 6 });
+    await page.mouse.down({ button: "left" });
+    await page.mouse.up({ button: "left" });
+    assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), "", "toolbar left-click must still open shell");
+    const afterToolbarLeftClick = await page.evaluate(() => ({
+      mousePressed: window.__mvInput._mousePressed,
+      rightPressed: window.__mvInput._rightPressed,
+      events: window.__mvInput.events,
+    }));
+    assert.equal(afterToolbarLeftClick.mousePressed, false, "toolbar left-click must not leak to game");
+    assert.equal(afterToolbarLeftClick.rightPressed, true, "game right button must remain pressed");
+    assert.equal(afterToolbarLeftClick.events.some((e) => e.button === 0), false, "no toolbar left-button or click events may leak");
+
+    await page.mouse.up({ button: "right" });
+    const afterRightUp = await page.evaluate(() => ({
+      rightPressed: window.__mvInput._rightPressed,
+      events: window.__mvInput.events,
+    }));
+    assert.equal(afterRightUp.rightPressed, false, "right mouseup on toolbar must forward and clear game state");
+    assert.ok(afterRightUp.events.some((e) => e.type === "mouseup" && e.button === 2));
+    assert.equal(afterRightUp.events.some((e) => e.button === 0), false);
+
+    // Close menu by clicking game, then test Scenario 3:
+    // left mousedown in game -> move to toolbar -> right mousedown on toolbar -> drag back to game -> right up isolated -> left up clears
+    await page.locator("#game").click({ position: { x: 500, y: 250 } });
+    assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), null);
+    await page.evaluate(() => { window.__mvInput.events = []; });
+
+    await page.mouse.move(500, 250);
+    await page.mouse.down({ button: "left" });
+    await page.mouse.move(shellX, shellY, { steps: 4 });
+    await page.mouse.down({ button: "right" });
+    await page.mouse.move(500, 250, { steps: 4 });
+    await page.mouse.up({ button: "right" });
+    const afterRightUpOnGame = await page.evaluate(() => ({
+      mousePressed: window.__mvInput._mousePressed,
+      events: window.__mvInput.events,
+    }));
+    assert.equal(afterRightUpOnGame.mousePressed, true);
+    assert.equal(afterRightUpOnGame.events.some((e) => e.button === 2), false, "toolbar-origin right mouseup over game must not leak");
+
+    await page.mouse.up({ button: "left" });
+    const finalState = await page.evaluate(() => ({
+      mousePressed: window.__mvInput._mousePressed,
+      events: window.__mvInput.events,
+    }));
+    assert.equal(finalState.mousePressed, false);
+    assert.ok(finalState.events.some((e) => e.type === "mouseup" && e.button === 0));
+    assert.equal(finalState.events.some((e) => e.button === 2), false);
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { await browser.close(); }
+});

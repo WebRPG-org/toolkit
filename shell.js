@@ -284,13 +284,35 @@
     target instanceof Node && (shell.contains(target) || Boolean(controls && controls.contains(target)));
   const pointerOrigins = new Map();
   const touchOrigins = new Map();
-  let mouseOrigin = null, suppressOverlayClick = false, suppressClickTimer = 0;
+  const mouseOrigins = new Map();
+  const suppressOverlayClicks = new Set();
+  let suppressClickTimer = 0;
 
+  function mouseButtonMask(button) {
+    if (button === 0) return 1;
+    if (button === 1) return 4;
+    if (button === 2) return 2;
+    return button > 2 && button < 31 ? (1 << button) : 0;
+  }
+  function pruneMouseOrigins(e, allowZero = true) {
+    if (!e.isTrusted || typeof e.buttons !== "number") return;
+    if (!allowZero && e.buttons === 0) return;
+    for (const button of [...mouseOrigins.keys()]) {
+      const mask = mouseButtonMask(button);
+      if (mask && (e.buttons & mask) === 0) mouseOrigins.delete(button);
+    }
+  }
+  function hasMouseOrigin(targetOrigin) {
+    for (const origin of mouseOrigins.values()) {
+      if (origin === targetOrigin) return true;
+    }
+    return false;
+  }
   function resetGestureOrigins() {
     pointerOrigins.clear();
     touchOrigins.clear();
-    mouseOrigin = null;
-    suppressOverlayClick = false;
+    mouseOrigins.clear();
+    suppressOverlayClicks.clear();
     clearTimeout(suppressClickTimer);
   }
   function touchIds(e) {
@@ -316,19 +338,21 @@
     return origin !== "outside";
   }
   function shouldIsolateMouse(e, terminal = false) {
-    if (e.type === "mousemove" && e.isTrusted && e.buttons === 0 && mouseOrigin !== null) {
-      mouseOrigin = null;
+    if (!terminal) pruneMouseOrigins(e, true);
+    if (terminal) {
+      const origin = mouseOrigins.get(e.button);
+      mouseOrigins.delete(e.button);
+      return origin !== "outside";
     }
-    const origin = mouseOrigin;
-    if (terminal) mouseOrigin = null;
-    return origin !== "outside";
+    return !hasMouseOrigin("outside");
   }
   function shouldIsolateTouch(e, terminal = false) {
     return !inspectTouchOrigin(e, terminal).hasOutside;
   }
 
   document.addEventListener("pointerdown", (e) => {
-    suppressOverlayClick = false;
+    suppressOverlayClicks.delete(e.button);
+    if (!suppressOverlayClicks.size) clearTimeout(suppressClickTimer);
     pointerOrigins.set(e.pointerId, isOverlayTarget(e.target) ? "overlay" : "outside");
   }, true);
   for (const type of ["pointermove", "pointerup", "pointercancel"]) {
@@ -341,37 +365,44 @@
     }, true);
   }
   document.addEventListener("mousedown", (e) => {
-    suppressOverlayClick = false;
-    mouseOrigin = isOverlayTarget(e.target) ? "overlay" : "outside";
+    suppressOverlayClicks.delete(e.button);
+    if (!suppressOverlayClicks.size) clearTimeout(suppressClickTimer);
+    pruneMouseOrigins(e, false);
+    mouseOrigins.set(e.button, isOverlayTarget(e.target) ? "overlay" : "outside");
   }, true);
   for (const type of ["mousemove", "mouseup"]) {
     const terminal = type === "mouseup";
     document.addEventListener(type, (e) => {
-      if (e.type === "mousemove" && e.isTrusted && e.buttons === 0 && mouseOrigin !== null) {
-        mouseOrigin = null;
-      }
+      if (!terminal) pruneMouseOrigins(e, true);
       if (isOverlayTarget(e.target)) return;
-      const origin = mouseOrigin;
-      if (terminal) mouseOrigin = null;
-      if (origin === "overlay") {
-        if (terminal) {
-          suppressOverlayClick = true;
+      if (terminal) {
+        const origin = mouseOrigins.get(e.button);
+        mouseOrigins.delete(e.button);
+        if (origin === "overlay") {
+          suppressOverlayClicks.add(e.button);
           clearTimeout(suppressClickTimer);
-          suppressClickTimer = setTimeout(() => { suppressOverlayClick = false; }, 0);
+          suppressClickTimer = setTimeout(() => { suppressOverlayClicks.clear(); }, 0);
+          e.stopPropagation();
         }
+      } else if (hasMouseOrigin("overlay") && !hasMouseOrigin("outside")) {
         e.stopPropagation();
       }
     }, true);
   }
-  document.addEventListener("click", (e) => {
-    if (!suppressOverlayClick) return;
-    suppressOverlayClick = false;
+  for (const type of ["click", "auxclick"]) {
+    document.addEventListener(type, (e) => {
+      if (!suppressOverlayClicks.delete(e.button)) return;
+      if (!suppressOverlayClicks.size) clearTimeout(suppressClickTimer);
+      if (!isOverlayTarget(e.target)) e.stopPropagation();
+    }, true);
+  }
+  document.addEventListener("keydown", () => {
+    suppressOverlayClicks.clear();
     clearTimeout(suppressClickTimer);
-    if (!isOverlayTarget(e.target)) e.stopPropagation();
   }, true);
-  document.addEventListener("keydown", () => { suppressOverlayClick = false; }, true);
   document.addEventListener("touchstart", (e) => {
-    suppressOverlayClick = false;
+    suppressOverlayClicks.clear();
+    clearTimeout(suppressClickTimer);
     recordTouchOrigin(e, isOverlayTarget(e.target) ? "overlay" : "outside");
   }, true);
   for (const type of ["touchmove", "touchend", "touchcancel"]) {
@@ -395,7 +426,8 @@
   shell.addEventListener("mousedown", (e) => { e.stopPropagation(); });
   shell.addEventListener("mousemove", (e) => { if (shouldIsolateMouse(e)) e.stopPropagation(); });
   shell.addEventListener("mouseup", (e) => { if (shouldIsolateMouse(e, true)) e.stopPropagation(); });
-  shell.addEventListener("click", (e) => { if (mouseOrigin !== "outside") e.stopPropagation(); });
+  shell.addEventListener("click", (e) => { if (mouseOrigins.get(e.button) !== "outside") e.stopPropagation(); });
+  shell.addEventListener("auxclick", (e) => { if (mouseOrigins.get(e.button) !== "outside") e.stopPropagation(); });
   document.addEventListener("pointerdown", (e) => {
     if (shell.open && !shell.contains(e.target)) shell.open = false;
   }, true);
@@ -691,7 +723,8 @@
     controls.addEventListener("mousedown", (e) => { e.stopPropagation(); });
     controls.addEventListener("mousemove", (e) => { if (shouldIsolateMouse(e)) e.stopPropagation(); });
     controls.addEventListener("mouseup", (e) => { if (shouldIsolateMouse(e, true)) e.stopPropagation(); });
-    controls.addEventListener("click", (e) => { if (mouseOrigin !== "outside") e.stopPropagation(); });
+    controls.addEventListener("click", (e) => { if (mouseOrigins.get(e.button) !== "outside") e.stopPropagation(); });
+    controls.addEventListener("auxclick", (e) => { if (mouseOrigins.get(e.button) !== "outside") e.stopPropagation(); });
     controls.addEventListener("lostpointercapture", (e) => {
       if (!pointers.has(e.pointerId)) return;
       const name = pointers.get(e.pointerId); pointers.delete(e.pointerId);
