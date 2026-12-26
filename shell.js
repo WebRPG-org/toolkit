@@ -342,15 +342,77 @@
       typeof document.webkitExitFullscreen === "function";
     return canEnter && canExit;
   }
+  const fullscreenTimeoutMs = 1000;
+  function runFullscreen(invoke, wasActive) {
+    let syncEvent = null;
+    const onSyncChange = () => { syncEvent = "change"; };
+    const onSyncError = () => { syncEvent = "error"; };
+    document.addEventListener("fullscreenchange", onSyncChange);
+    document.addEventListener("webkitfullscreenchange", onSyncChange);
+    document.addEventListener("fullscreenerror", onSyncError);
+    document.addEventListener("webkitfullscreenerror", onSyncError);
+    let result;
+    try {
+      result = invoke();
+    } catch (err) {
+      document.removeEventListener("fullscreenchange", onSyncChange);
+      document.removeEventListener("webkitfullscreenchange", onSyncChange);
+      document.removeEventListener("fullscreenerror", onSyncError);
+      document.removeEventListener("webkitfullscreenerror", onSyncError);
+      return Promise.reject(err);
+    }
+    document.removeEventListener("fullscreenchange", onSyncChange);
+    document.removeEventListener("webkitfullscreenchange", onSyncChange);
+    document.removeEventListener("fullscreenerror", onSyncError);
+    document.removeEventListener("webkitfullscreenerror", onSyncError);
+
+    if (result && typeof result.then === "function") return result;
+    if (syncEvent === "error") return Promise.reject(new Error("Fullscreen request failed"));
+    if (syncEvent === "change" || fullScreenActive() !== wasActive) return Promise.resolve();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timerId);
+        document.removeEventListener("fullscreenchange", onChange);
+        document.removeEventListener("webkitfullscreenchange", onChange);
+        document.removeEventListener("fullscreenerror", onError);
+        document.removeEventListener("webkitfullscreenerror", onError);
+      };
+      const settle = (ok, err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (ok) resolve();
+        else reject(err);
+      };
+      const onChange = () => settle(true);
+      const onError = () => settle(false, new Error("Fullscreen request failed"));
+      document.addEventListener("fullscreenchange", onChange);
+      document.addEventListener("webkitfullscreenchange", onChange);
+      document.addEventListener("fullscreenerror", onError);
+      document.addEventListener("webkitfullscreenerror", onError);
+      const timerId = setTimeout(() => {
+        if (fullScreenActive() !== wasActive) settle(true);
+        else settle(false, new Error("Fullscreen request timed out"));
+      }, fullscreenTimeoutMs);
+    });
+  }
   function enterFullscreen() {
     const root = document.documentElement;
-    if (typeof root?.requestFullscreen === "function") return root.requestFullscreen();
-    if (typeof root?.webkitRequestFullscreen === "function") return root.webkitRequestFullscreen();
+    const wasActive = fullScreenActive();
+    if (typeof root?.requestFullscreen === "function")
+      return runFullscreen(() => root.requestFullscreen(), wasActive);
+    if (typeof root?.webkitRequestFullscreen === "function")
+      return runFullscreen(() => root.webkitRequestFullscreen(), wasActive);
     return Promise.reject(new Error("Fullscreen unsupported"));
   }
   function exitFullscreen() {
-    if (typeof document.exitFullscreen === "function") return document.exitFullscreen();
-    if (typeof document.webkitExitFullscreen === "function") return document.webkitExitFullscreen();
+    const wasActive = fullScreenActive();
+    if (typeof document.exitFullscreen === "function")
+      return runFullscreen(() => document.exitFullscreen(), wasActive);
+    if (typeof document.webkitExitFullscreen === "function")
+      return runFullscreen(() => document.webkitExitFullscreen(), wasActive);
     return Promise.reject(new Error("Fullscreen unsupported"));
   }
   function fullScreenActive() { return Boolean(fullscreenElement()); }
@@ -365,14 +427,21 @@
     if (text) text.textContent = caption;
   }
   if (fullscreenButton) {
+    let fullscreenPending = false;
     fullscreenButton.hidden = !fullscreenSupported();
     fullscreenButton.addEventListener("click", async () => {
       shell.open = false;
+      if (fullscreenPending) return;
+      fullscreenPending = true;
       const wasActive = fullScreenActive();
       try {
         if (wasActive) await exitFullscreen();
         else await enterFullscreen();
-      } catch { notify("Fullscreen unavailable in this browser"); }
+      } catch {
+        notify("Fullscreen unavailable in this browser");
+      } finally {
+        fullscreenPending = false;
+      }
       const active = fullScreenActive();
       track("game_fullscreen", { enabled: active, success: active !== wasActive });
       updateFullscreen();
