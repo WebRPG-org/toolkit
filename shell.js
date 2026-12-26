@@ -456,7 +456,93 @@
 
   // Basic tool: fullscreen the DOCUMENT, not the canvas alone, so the shell
   // and virtual controls remain inside the browser's fullscreen element.
-  function fullScreenActive() { return document.fullscreenElement === document.documentElement; }
+  function fullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+  function fullscreenSupported() {
+    const enabled = document.fullscreenEnabled ?? document.webkitFullscreenEnabled;
+    if (!enabled) return false;
+    const root = document.documentElement;
+    const canEnter = typeof root?.requestFullscreen === "function" ||
+      typeof root?.webkitRequestFullscreen === "function";
+    const canExit = typeof document.exitFullscreen === "function" ||
+      typeof document.webkitExitFullscreen === "function";
+    return canEnter && canExit;
+  }
+  const fullscreenTimeoutMs = 1000;
+  function runFullscreen(invoke, wasActive) {
+    let syncEvent = null;
+    const onSyncChange = () => { syncEvent = "change"; };
+    const onSyncError = () => { syncEvent = "error"; };
+    document.addEventListener("fullscreenchange", onSyncChange);
+    document.addEventListener("webkitfullscreenchange", onSyncChange);
+    document.addEventListener("fullscreenerror", onSyncError);
+    document.addEventListener("webkitfullscreenerror", onSyncError);
+    let result;
+    try {
+      result = invoke();
+    } catch (err) {
+      document.removeEventListener("fullscreenchange", onSyncChange);
+      document.removeEventListener("webkitfullscreenchange", onSyncChange);
+      document.removeEventListener("fullscreenerror", onSyncError);
+      document.removeEventListener("webkitfullscreenerror", onSyncError);
+      return Promise.reject(err);
+    }
+    document.removeEventListener("fullscreenchange", onSyncChange);
+    document.removeEventListener("webkitfullscreenchange", onSyncChange);
+    document.removeEventListener("fullscreenerror", onSyncError);
+    document.removeEventListener("webkitfullscreenerror", onSyncError);
+
+    if (result && typeof result.then === "function") return result;
+    if (syncEvent === "error") return Promise.reject(new Error("Fullscreen request failed"));
+    if (syncEvent === "change" || fullScreenActive() !== wasActive) return Promise.resolve();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timerId);
+        document.removeEventListener("fullscreenchange", onChange);
+        document.removeEventListener("webkitfullscreenchange", onChange);
+        document.removeEventListener("fullscreenerror", onError);
+        document.removeEventListener("webkitfullscreenerror", onError);
+      };
+      const settle = (ok, err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (ok) resolve();
+        else reject(err);
+      };
+      const onChange = () => settle(true);
+      const onError = () => settle(false, new Error("Fullscreen request failed"));
+      document.addEventListener("fullscreenchange", onChange);
+      document.addEventListener("webkitfullscreenchange", onChange);
+      document.addEventListener("fullscreenerror", onError);
+      document.addEventListener("webkitfullscreenerror", onError);
+      const timerId = setTimeout(() => {
+        if (fullScreenActive() !== wasActive) settle(true);
+        else settle(false, new Error("Fullscreen request timed out"));
+      }, fullscreenTimeoutMs);
+    });
+  }
+  function enterFullscreen() {
+    const root = document.documentElement;
+    const wasActive = fullScreenActive();
+    if (typeof root?.requestFullscreen === "function")
+      return runFullscreen(() => root.requestFullscreen(), wasActive);
+    if (typeof root?.webkitRequestFullscreen === "function")
+      return runFullscreen(() => root.webkitRequestFullscreen(), wasActive);
+    return Promise.reject(new Error("Fullscreen unsupported"));
+  }
+  function exitFullscreen() {
+    const wasActive = fullScreenActive();
+    if (typeof document.exitFullscreen === "function")
+      return runFullscreen(() => document.exitFullscreen(), wasActive);
+    if (typeof document.webkitExitFullscreen === "function")
+      return runFullscreen(() => document.webkitExitFullscreen(), wasActive);
+    return Promise.reject(new Error("Fullscreen unsupported"));
+  }
+  function fullScreenActive() { return Boolean(fullscreenElement()); }
   function updateFullscreen() {
     if (!fullscreenButton) return;
     const active = fullScreenActive();
@@ -468,20 +554,27 @@
     if (text) text.textContent = caption;
   }
   if (fullscreenButton) {
-    fullscreenButton.hidden = false;
+    let fullscreenPending = false;
+    fullscreenButton.hidden = !fullscreenSupported();
     fullscreenButton.addEventListener("click", async () => {
       shell.open = false;
+      if (fullscreenPending) return;
+      fullscreenPending = true;
       const wasActive = fullScreenActive();
       try {
-        if (fullScreenActive()) await document.exitFullscreen();
-        else if (!document.fullscreenElement && document.documentElement.requestFullscreen)
-          await document.documentElement.requestFullscreen();
-      } catch { notify("Fullscreen unavailable in this browser"); }
+        if (wasActive) await exitFullscreen();
+        else await enterFullscreen();
+      } catch {
+        notify("Fullscreen unavailable in this browser");
+      } finally {
+        fullscreenPending = false;
+      }
       const active = fullScreenActive();
       track("game_fullscreen", { enabled: active, success: active !== wasActive });
       updateFullscreen();
     });
     document.addEventListener("fullscreenchange", updateFullscreen);
+    document.addEventListener("webkitfullscreenchange", updateFullscreen);
     updateFullscreen();
   }
 
@@ -613,6 +706,7 @@
     window.addEventListener("pagehide",releaseAll);
     document.addEventListener("visibilitychange",() => { if (document.hidden) releaseAll(); });
     document.addEventListener("fullscreenchange",releaseAll);
+    document.addEventListener("webkitfullscreenchange",releaseAll);
   }
   function updateMobile() {
     const mobile = isMobile();
@@ -644,8 +738,8 @@
     const landscape = (screen.orientation?.type || "").startsWith("landscape");
     requestedOrientation = landscape ? "portrait" : "landscape";
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen)
-        await document.documentElement.requestFullscreen();
+      if (!fullscreenElement() && fullscreenSupported())
+        await enterFullscreen();
       await screen.orientation.lock(requestedOrientation);
       track("game_rotation", { success: true, orientation: requestedOrientation });
     } catch {
@@ -655,11 +749,13 @@
     updateRotation();
   });
   screen.orientation?.addEventListener?.("change",updateRotation);
-  document.addEventListener("fullscreenchange", () => {
-    if (!document.fullscreenElement && screen.orientation?.unlock) {
+  function unlockOrientationOnFullscreenExit() {
+    if (!fullscreenElement() && screen.orientation?.unlock) {
       try { screen.orientation.unlock(); } catch {}
     }
-  });
+  }
+  document.addEventListener("fullscreenchange", unlockOrientationOnFullscreenExit);
+  document.addEventListener("webkitfullscreenchange", unlockOrientationOnFullscreenExit);
   function syncViewport() {
     updateMobile();
     if (phase === "docked") {
