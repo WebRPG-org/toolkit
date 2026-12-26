@@ -247,10 +247,17 @@ test("storage: QuotaExceededError on sessionStorage.setItem still docks without 
 
 const shellCssSource = fs.readFileSync(css, "utf8");
 const shellJsSource = fs.readFileSync(js, "utf8");
-const deferredFixture = `<!doctype html><html><head><meta charset="utf-8">
-<title>Deferred game fixture</title>
-<link rel="stylesheet" href="/shell.css">
-<style>html,body{margin:0;background:#244358}#game{width:100vw;height:100vh;background:#244358}</style></head>
+const postLoadInlineLoader = `<script>(function(){function l(){if(document.getElementById("webrpg-shell-css"))return;var d=document,c=d.createElement("link");c.id="webrpg-shell-css";c.rel="stylesheet";c.href="/shell.css";c.onload=function(){var k=d.getElementById("webrpg-shell-cloak");if(k)k.remove();if(d.getElementById("webrpg-shell-js"))return;var s=d.createElement("script");s.id="webrpg-shell-js";s.src="/shell.js";s.async=true;(d.body||d.documentElement).appendChild(s);};(d.head||d.documentElement).appendChild(c);}if(document.readyState==="complete"){setTimeout(l,0);}else{window.addEventListener("load",function(){setTimeout(l,0);},{once:true});}})();</script>`;
+
+function buildPostLoadFixture(engine) {
+  const gameScript = engine === "mv"
+    ? `<script src="/js/main.js"></script>`
+    : `<script src="/js/mz-main.js"></script>`;
+  return `<!doctype html><html><head><meta charset="utf-8">
+<title>${engine.toUpperCase()} post-load fixture</title>
+<style id="webrpg-shell-cloak">#webrpg-shell{position:fixed;visibility:hidden;pointer-events:none}</style>
+<noscript><style>#webrpg-shell{visibility:visible;pointer-events:auto}</style><link rel="stylesheet" href="/shell.css"></noscript>
+<style>html,body{margin:0;background:#111}#GameCanvas{display:block;width:320px;height:240px}</style></head>
 <body>
 <details id="webrpg-shell" data-game="fixture-game" data-instance="fixture-instance" data-phase="intro" data-menu-direction="down">
   <summary aria-label="Open WebRPG menu">
@@ -266,111 +273,284 @@ const deferredFixture = `<!doctype html><html><head><meta charset="utf-8">
  <div class="wr-pad-cluster wr-dpad">${["up","left","right","down"].map(key).join("")}</div>
  <div class="wr-pad-cluster wr-pad-actions">${["pageup","pagedown","shift","cancel","ok"].map(key).join("")}</div>
 </div>
-<script src="/shell.js" defer></script>
-<script src="/js/main.js"></script>
-<main id="game">Existing game</main>
+${postLoadInlineLoader}
+${gameScript}
 </body></html>`;
-const gameBootScript = `window.__gameBooted = true;
-window.__padEvents = [];
+}
+
+const mvBootScript = `window.__padEvents = [];
 for (const type of ["keydown", "keyup"]) {
   document.addEventListener(type, (event) => window.__padEvents.push([type, event.key, event.keyCode]));
-}`;
+}
+window.SceneManager = {
+  run() {
+    window.__sceneManagerStarted = true;
+    const canvas = document.createElement("canvas");
+    canvas.id = "GameCanvas";
+    canvas.width = 320;
+    canvas.height = 240;
+    document.body.appendChild(canvas);
+    requestAnimationFrame(() => {
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#2b6cb0";
+      ctx.fillRect(0, 0, 320, 240);
+      window.__firstFramePainted = true;
+    });
+  }
+};
+window.onload = function () {
+  window.__onloadFired = true;
+  window.SceneManager.run();
+};`;
 
-async function routeDeferredFixture(page, shellHandler) {
+const mzBootScript = `window.__padEvents = [];
+for (const type of ["keydown", "keyup"]) {
+  document.addEventListener(type, (event) => window.__padEvents.push([type, event.key, event.keyCode]));
+}
+window.addEventListener("load", () => {
+  window.__onloadFired = true;
+  const s = document.createElement("script");
+  s.src = "/js/mz-engine.js";
+  document.body.appendChild(s);
+});`;
+
+const mzEngineScript = `window.SceneManager = {
+  run() {
+    window.__sceneManagerStarted = true;
+    const canvas = document.createElement("canvas");
+    canvas.id = "GameCanvas";
+    canvas.width = 320;
+    canvas.height = 240;
+    document.body.appendChild(canvas);
+    requestAnimationFrame(() => {
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#2f855a";
+      ctx.fillRect(0, 0, 320, 240);
+      window.__firstFramePainted = true;
+    });
+  }
+};
+window.SceneManager.run();`;
+
+async function routePostLoadFixture(page, { engine, cssHandler, jsHandler }) {
+  const html = buildPostLoadFixture(engine);
   await page.route("https://game.test/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/") {
-      await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: deferredFixture });
-    } else if (url.pathname === "/shell.css") {
-      await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: shellCssSource });
+      await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: html });
     } else if (url.pathname === "/js/main.js") {
-      await route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: gameBootScript });
+      await route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: mvBootScript });
+    } else if (url.pathname === "/js/mz-main.js") {
+      await route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: mzBootScript });
+    } else if (url.pathname === "/js/mz-engine.js") {
+      await route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: mzEngineScript });
+    } else if (url.pathname === "/shell.css") {
+      await cssHandler(route);
     } else if (url.pathname === "/shell.js") {
-      await shellHandler(route);
+      await jsHandler(route);
     } else {
       await route.abort();
     }
   });
 }
 
-test("deferred shell.js: stalled or aborted shell.js does not block game startup", async () => {
-  const browser = await launch();
-  try {
-    // 1. Stalled shell.js must not delay game boot; when it arrives later, shell initializes cleanly.
-    const stalledContext = await browser.newContext({ viewport: { width: 1100, height: 700 } });
-    const stalledPage = await stalledContext.newPage();
-    const stalledErrors = [];
-    stalledPage.on("pageerror", (error) => stalledErrors.push(error.message));
-    let releaseShell;
-    const shellPending = new Promise((resolve) => { releaseShell = resolve; });
-    await routeDeferredFixture(stalledPage, async (route) => {
-      await shellPending;
-      await route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: shellJsSource });
-    });
-    await stalledPage.goto("https://game.test/", { waitUntil: "commit" });
-    await stalledPage.waitForFunction(() => window.__gameBooted === true, { timeout: 2000 });
-    assert.equal(await stalledPage.locator("#game").textContent(), "Existing game");
-    assert.equal(await stalledPage.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized ?? null), null);
-    releaseShell();
-    await stalledPage.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
-    assert.deepEqual(stalledErrors, []);
-    await stalledContext.close();
+async function assertGameStartedAndPainted(page) {
+  await page.waitForFunction(
+    () => window.__onloadFired === true && window.__sceneManagerStarted === true && window.__firstFramePainted === true,
+    undefined,
+    { timeout: 2500 },
+  );
+  const pixelAlpha = await page.evaluate(() => {
+    const canvas = document.getElementById("GameCanvas");
+    const data = canvas.getContext("2d").getImageData(160, 120, 1, 1).data;
+    return data[3];
+  });
+  assert.equal(pixelAlpha, 255);
+}
 
-    // 2. Aborted shell.js must not block game boot or cause page errors.
-    const abortedContext = await browser.newContext({ viewport: { width: 1100, height: 700 } });
-    const abortedPage = await abortedContext.newPage();
-    const abortedErrors = [];
-    abortedPage.on("pageerror", (error) => abortedErrors.push(error.message));
-    await routeDeferredFixture(abortedPage, (route) => route.abort("failed"));
-    await abortedPage.goto("https://game.test/");
-    assert.equal(await abortedPage.evaluate(() => window.__gameBooted), true);
-    assert.equal(await abortedPage.locator("#game").textContent(), "Existing game");
-    assert.equal(await abortedPage.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized ?? null), null);
-    assert.deepEqual(abortedErrors, []);
-    await abortedContext.close();
-  } finally { await browser.close(); }
-});
-
-test("deferred shell.js: capsule docks, menu opens, and mobile virtual controls emit paired key events", async () => {
-  const browser = await launch();
-  try {
-    const fulfillShell = (route) =>
-      route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: shellJsSource });
-
-    // Desktop: deferred shell docks and menu opens.
-    const desktopContext = await browser.newContext({ viewport: { width: 1100, height: 700 } });
-    const desktopPage = await desktopContext.newPage();
-    const desktopErrors = [];
-    desktopPage.on("pageerror", (error) => desktopErrors.push(error.message));
-    await routeDeferredFixture(desktopPage, fulfillShell);
-    await desktopPage.goto("https://game.test/");
-    assert.equal(await desktopPage.evaluate(() => window.__gameBooted), true);
-    await desktopPage.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
-    await desktopPage.locator("#webrpg-shell > summary").click();
-    assert.equal(await desktopPage.locator("#webrpg-shell").getAttribute("open"), "");
-    assert.deepEqual(desktopErrors, []);
-    await desktopContext.close();
-
-    // Mobile: deferred shell docks, menu opens, and virtual controls emit paired key events.
-    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-    const mobilePage = await mobileContext.newPage();
-    const mobileErrors = [];
-    mobilePage.on("pageerror", (error) => mobileErrors.push(error.message));
-    await routeDeferredFixture(mobilePage, fulfillShell);
-    await mobilePage.goto("https://game.test/");
-    assert.equal(await mobilePage.evaluate(() => window.__gameBooted), true);
-    await mobilePage.waitForFunction(() => document.getElementById("webrpg-shell").dataset.phase === "docked", { timeout: 5500 });
-    await mobilePage.locator("#webrpg-shell > summary").click();
-    await mobilePage.locator('[data-wr-action="gamepad"]').click();
-    assert.equal(await mobilePage.locator("#webrpg-touch-controls").isVisible(), true);
-    await mobilePage.locator('[data-wr-key="up"]').click();
-    await mobilePage.locator('[data-wr-key="ok"]').click();
-    const events = await mobilePage.evaluate(() => window.__padEvents);
+async function assertLateShellControls(page, isMobile) {
+  await page.waitForFunction(
+    () => document.getElementById("webrpg-shell").dataset.phase === "docked",
+    undefined,
+    { timeout: 5500 },
+  );
+  assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell-cloak")), null);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById("webrpg-shell")).visibility), "visible");
+  await page.locator("#webrpg-shell > summary").click();
+  assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), "");
+  if (isMobile) {
+    await page.locator('[data-wr-action="gamepad"]').click();
+    assert.equal(await page.locator("#webrpg-touch-controls").isVisible(), true);
+    await page.locator('[data-wr-key="up"]').click();
+    await page.locator('[data-wr-key="ok"]').click();
+    const events = await page.evaluate(() => window.__padEvents);
     assert.ok(events.some((x) => x[0] === "keydown" && x[1] === "ArrowUp" && x[2] === 38));
     assert.ok(events.some((x) => x[0] === "keyup" && x[1] === "ArrowUp"));
     assert.ok(events.some((x) => x[0] === "keydown" && x[1] === "Enter" && x[2] === 13));
     assert.ok(events.some((x) => x[0] === "keyup" && x[1] === "Enter"));
-    assert.deepEqual(mobileErrors, []);
-    await mobileContext.close();
+  }
+}
+
+test("post-load loader: stalled shell.js does not block MV/MZ startup or first playable frame; late arrival enables controls", async () => {
+  const browser = await launch();
+  try {
+    for (const scenario of [
+      { engine: "mv", isMobile: false, contextOptions: { viewport: { width: 1100, height: 700 } } },
+      { engine: "mz", isMobile: true, contextOptions: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
+    ]) {
+      const context = await browser.newContext(scenario.contextOptions);
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      let releaseJs;
+      let jsRequested = false;
+      const jsPending = new Promise((resolve) => { releaseJs = resolve; });
+      await routePostLoadFixture(page, {
+        engine: scenario.engine,
+        cssHandler: (route) => route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: shellCssSource }),
+        jsHandler: async (route) => {
+          jsRequested = true;
+          await jsPending;
+          await route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: shellJsSource });
+        },
+      });
+      await page.goto("https://game.test/", { waitUntil: "commit" });
+      await assertGameStartedAndPainted(page);
+      assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized ?? null), null);
+      releaseJs();
+      await assertLateShellControls(page, scenario.isMobile);
+      assert.equal(jsRequested, true);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally { await browser.close(); }
+});
+
+test("post-load loader: stalled shell.css does not block MV/MZ startup or cause FOUC; late arrival uncloaks and enables controls", async () => {
+  const browser = await launch();
+  try {
+    for (const scenario of [
+      { engine: "mv", isMobile: false, contextOptions: { viewport: { width: 1100, height: 700 } } },
+      { engine: "mz", isMobile: true, contextOptions: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
+    ]) {
+      const context = await browser.newContext(scenario.contextOptions);
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      let releaseCss;
+      let jsRequested = false;
+      const cssPending = new Promise((resolve) => { releaseCss = resolve; });
+      await routePostLoadFixture(page, {
+        engine: scenario.engine,
+        cssHandler: async (route) => {
+          await cssPending;
+          await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: shellCssSource });
+        },
+        jsHandler: (route) => {
+          jsRequested = true;
+          return route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: shellJsSource });
+        },
+      });
+      await page.goto("https://game.test/", { waitUntil: "commit" });
+      await assertGameStartedAndPainted(page);
+      assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById("webrpg-shell")).visibility), "hidden");
+      assert.equal(jsRequested, false);
+      releaseCss();
+      await assertLateShellControls(page, scenario.isMobile);
+      assert.equal(jsRequested, true);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally { await browser.close(); }
+});
+
+test("post-load loader: aborted shell.js or shell.css does not block MV/MZ startup or cause page errors", async () => {
+  const browser = await launch();
+  try {
+    // 1. Aborted shell.js (MV)
+    const jsAbortContext = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const jsAbortPage = await jsAbortContext.newPage();
+    const jsAbortErrors = [];
+    jsAbortPage.on("pageerror", (error) => jsAbortErrors.push(error.message));
+    await routePostLoadFixture(jsAbortPage, {
+      engine: "mv",
+      cssHandler: (route) => route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: shellCssSource }),
+      jsHandler: (route) => route.abort("failed"),
+    });
+    await jsAbortPage.goto("https://game.test/");
+    await assertGameStartedAndPainted(jsAbortPage);
+    assert.equal(await jsAbortPage.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized ?? null), null);
+    assert.deepEqual(jsAbortErrors, []);
+    await jsAbortContext.close();
+
+    // 2. Aborted shell.css (MZ)
+    const cssAbortContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const cssAbortPage = await cssAbortContext.newPage();
+    const cssAbortErrors = [];
+    cssAbortPage.on("pageerror", (error) => cssAbortErrors.push(error.message));
+    await routePostLoadFixture(cssAbortPage, {
+      engine: "mz",
+      cssHandler: (route) => route.abort("failed"),
+      jsHandler: (route) => route.abort("failed"),
+    });
+    await cssAbortPage.goto("https://game.test/");
+    await assertGameStartedAndPainted(cssAbortPage);
+    assert.equal(await cssAbortPage.evaluate(() => getComputedStyle(document.getElementById("webrpg-shell")).visibility), "hidden");
+    assert.equal(await cssAbortPage.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized ?? null), null);
+    assert.deepEqual(cssAbortErrors, []);
+    await cssAbortContext.close();
+  } finally { await browser.close(); }
+});
+
+test("shell.js fallback: early head script initializes on DOMContentLoaded and preserves duplicate-init guard", async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 700 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const earlyHtml = `<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="/shell.css">
+<script src="/shell.js"></script>
+</head><body>
+<details id="webrpg-shell" data-game="fixture-game" data-instance="fixture-instance" data-phase="intro" data-menu-direction="down">
+  <summary aria-label="Open WebRPG menu">
+    <span class="wr-logo"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Ccircle cx='20' cy='20' r='19' fill='%23999'/%3E%3C/svg%3E" alt=""><span class="wr-logo-fallback">WR</span></span>
+    <span class="wr-label"><strong>WebRPG</strong><small>Fixture</small></span>
+  </summary>
+  <nav class="wr-menu" aria-label="WebRPG navigation">
+    <a class="wr-link" data-wr-nav="catalog" href="https://webrpg.org/" title="Home">Home</a>
+    ${button("fullscreen")}${button("rotation", true)}${button("gamepad", true)}
+  </nav><span class="wr-notice" role="status" hidden></span>
+</details>
+<div id="webrpg-touch-controls" hidden role="group">
+ <div class="wr-pad-cluster wr-dpad">${["up","left","right","down"].map(key).join("")}</div>
+ <div class="wr-pad-cluster wr-pad-actions">${["pageup","pagedown","shift","cancel","ok"].map(key).join("")}</div>
+</div>
+</body></html>`;
+    await page.route("https://game.test/**", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/") {
+        await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: earlyHtml });
+      } else if (url.pathname === "/shell.css") {
+        await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: shellCssSource });
+      } else if (url.pathname === "/shell.js") {
+        await route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: shellJsSource });
+      } else {
+        await route.abort();
+      }
+    });
+    await page.goto("https://game.test/");
+    await page.waitForFunction(
+      () => document.getElementById("webrpg-shell").dataset.phase === "docked",
+      undefined,
+      { timeout: 5500 },
+    );
+    assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized), "true");
+    // Re-running shell.js must be a no-op because wrInitialized is already set.
+    await page.addScriptTag({ content: shellJsSource });
+    assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").dataset.phase), "docked");
+    assert.deepEqual(errors, []);
+    await context.close();
   } finally { await browser.close(); }
 });

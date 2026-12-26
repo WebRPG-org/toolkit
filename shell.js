@@ -1,4 +1,4 @@
-/* WebRPG Game Shell v1 — classic script (supports defer), no dependencies. */
+/* WebRPG Game Shell v1 — classic script (supports sync, defer, and post-load async), no dependencies. */
 (() => {
   "use strict";
   function init() {
