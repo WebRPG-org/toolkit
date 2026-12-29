@@ -1097,7 +1097,7 @@ const logoPngBytes = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
   "base64",
 );
-const postLoadInlineLoader = `<script>(function(){function l(){var d=document;if(d.getElementById("webrpg-shell-css"))return;var c=d.createElement("link");c.id="webrpg-shell-css";c.rel="stylesheet";c.href="/shell.css";c.onload=function(){var sh=d.getElementById("webrpg-shell");if(sh){sh.hidden=false;var im=sh.querySelector(".wr-logo img");if(im&&!im.getAttribute("src")&&im.dataset.wrSrc){im.onload=function(){if(im.naturalWidth)delete sh.dataset.logoError;};im.onerror=function(){sh.dataset.logoError="true";};im.src=im.dataset.wrSrc;if(im.complete&&im.naturalWidth)delete sh.dataset.logoError;}}if(d.getElementById("webrpg-shell-js"))return;var s=d.createElement("script");s.id="webrpg-shell-js";s.src="/shell.js";s.async=true;(d.body||d.documentElement).appendChild(s);};(d.head||d.documentElement).appendChild(c);}if(document.readyState==="complete"){setTimeout(l,0);}else{window.addEventListener("load",function(){setTimeout(l,0);},{once:true});}})();</script>`;
+const postLoadInlineLoader = `<script>(function(){var d=document,sh=d.getElementById("webrpg-shell");if(sh)sh.hidden=true;try{if(d.readyState==="loading")d.write("<template>");}catch(e){}function l(){if(d.getElementById("webrpg-shell-css"))return;var c=d.createElement("link");c.id="webrpg-shell-css";c.rel="stylesheet";c.href="/shell.css";c.onload=function(){var sh=d.getElementById("webrpg-shell");if(sh){sh.hidden=false;var im=sh.querySelector(".wr-logo img");if(im&&!im.getAttribute("src")&&im.dataset.wrSrc){im.onload=function(){if(im.naturalWidth)delete sh.dataset.logoError;};im.onerror=function(){sh.dataset.logoError="true";};im.src=im.dataset.wrSrc;if(im.complete&&im.naturalWidth)delete sh.dataset.logoError;}}if(d.getElementById("webrpg-shell-js"))return;var s=d.createElement("script");s.id="webrpg-shell-js";s.src="/shell.js";s.async=true;(d.body||d.documentElement).appendChild(s);};(d.head||d.documentElement).appendChild(c);}if(d.readyState==="complete"){setTimeout(l,0);}else{window.addEventListener("load",function(){setTimeout(l,0);},{once:true});}})();</script><script src="/shell.js" defer></script></template>`;
 
 function buildPostLoadFixture(engine, { restrictiveCsp = false } = {}) {
   const gameScript = engine === "mv"
@@ -1108,7 +1108,7 @@ function buildPostLoadFixture(engine, { restrictiveCsp = false } = {}) {
     : "";
   const headShell = restrictiveCsp
     ? `<link rel="stylesheet" href="/shell.css">`
-    : `<noscript><style>#webrpg-shell[hidden]{display:block}</style><link rel="stylesheet" href="/shell.css"></noscript>`;
+    : `<noscript><link rel="stylesheet" href="/shell.css"></noscript>`;
   const shellScript = restrictiveCsp
     ? `<script src="/shell.js" defer></script>`
     : postLoadInlineLoader;
@@ -1118,13 +1118,14 @@ ${cspMeta}
 <link rel="stylesheet" href="/game.css">
 ${headShell}</head>
 <body>
-<details id="webrpg-shell"${restrictiveCsp ? "" : " hidden"} data-game="fixture-game" data-instance="fixture-instance" data-phase="intro" data-menu-direction="down" data-logo-error="true">
+<details id="webrpg-shell" data-game="fixture-game" data-instance="fixture-instance" data-phase="intro" data-menu-direction="down" data-logo-error="true">
   <summary aria-label="Open WebRPG menu">
     <span class="wr-logo"><img data-wr-src="/logo.png" alt="" decoding="async"><span class="wr-logo-fallback">WR</span></span>
     <span class="wr-label"><strong>WebRPG</strong><small>Fixture</small></span>
   </summary>
   <nav class="wr-menu" aria-label="WebRPG navigation">
     <a class="wr-link" data-wr-nav="catalog" href="https://webrpg.org/" title="Home">Home</a>
+    <a class="wr-link" data-wr-nav="detail" href="https://webrpg.org/en/game/fixture-game/" title="Game details">Details</a>
     ${button("fullscreen")}${button("rotation", true)}${button("gamepad", true)}
   </nav><span class="wr-notice" role="status" hidden></span>
 </details>
@@ -1205,12 +1206,18 @@ async function routePostLoadFixture(page, {
   jsHandler,
   logoHandler = (route) => route.fulfill({ status: 200, contentType: "image/png", body: logoPngBytes }),
   restrictiveCsp = false,
+  responseHeaders = undefined,
 }) {
   const html = buildPostLoadFixture(engine, { restrictiveCsp });
   await page.route("https://game.test/**", async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === "/") {
-      await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: html });
+      await route.fulfill({
+        status: 200,
+        contentType: "text/html; charset=utf-8",
+        ...(responseHeaders ? { headers: responseHeaders } : {}),
+        body: html,
+      });
     } else if (url.pathname === "/game.css") {
       await route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: gameCssSource });
     } else if (url.pathname === "/js/main.js") {
@@ -1265,6 +1272,8 @@ async function assertLateShellControls(page, isMobile, { expectLogoLoaded = true
   }
   await page.locator("#webrpg-shell > summary").click();
   assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), "");
+  assert.equal(await page.locator('#webrpg-shell a[data-wr-nav="catalog"]').isVisible(), true);
+  assert.equal(await page.locator('#webrpg-shell a[data-wr-nav="detail"]').isVisible(), true);
   if (isMobile) {
     await page.locator('[data-wr-action="gamepad"]').click();
     assert.equal(await page.locator("#webrpg-touch-controls").isVisible(), true);
@@ -1346,10 +1355,12 @@ test("post-load loader: stalled shell.css does not block MV/MZ startup or cause 
       await page.goto("https://game.test/", { waitUntil: "commit" });
       await assertGameStartedAndPainted(page);
       assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").hidden), true);
-      assert.equal(jsRequested, false);
+      assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell-js")), null);
+      assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized ?? null), null);
       assert.equal(logoRequested, false);
       releaseCss();
       await assertLateShellControls(page, scenario.isMobile);
+      assert.ok(await page.evaluate(() => Boolean(document.getElementById("webrpg-shell-js"))));
       assert.equal(jsRequested, true);
       assert.equal(logoRequested, true);
       assert.deepEqual(errors, []);
@@ -1487,6 +1498,45 @@ test("CSP external fallback: restrictive meta CSP avoids inline violations, neve
       assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").dataset.logoError), "true");
       assert.equal(await page.locator("#webrpg-shell .wr-logo-fallback").isVisible(), true);
       assert.deepEqual(await page.evaluate(() => window.__cspViolations), []);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally { await browser.close(); }
+});
+
+test("CSP response header: default post-load markup keeps toolbar, menu, links, and virtual controls usable alongside MV/MZ paint", async () => {
+  const browser = await launch();
+  try {
+    const strictHeaderCsp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'";
+    for (const scenario of [
+      { engine: "mv", isMobile: false, contextOptions: { viewport: { width: 1100, height: 700 } } },
+      { engine: "mz", isMobile: true, contextOptions: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
+    ]) {
+      const context = await browser.newContext(scenario.contextOptions);
+      const page = await context.newPage();
+      const errors = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      let logoRequested = false;
+      await routePostLoadFixture(page, {
+        engine: scenario.engine,
+        restrictiveCsp: false,
+        responseHeaders: { "Content-Security-Policy": strictHeaderCsp },
+        cssHandler: (route) => route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: shellCssSource }),
+        jsHandler: (route) => route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: shellJsSource }),
+        logoHandler: (route) => {
+          logoRequested = true;
+          return route.fulfill({ status: 200, contentType: "image/png", body: logoPngBytes });
+        },
+      });
+      await page.goto("https://game.test/");
+      await assertGameStartedAndPainted(page);
+      await assertLateShellControls(page, scenario.isMobile, { expectLogoLoaded: false });
+      assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized), "true");
+      assert.equal(await page.locator('#webrpg-shell a[data-wr-nav="catalog"]').getAttribute("href"), "https://webrpg.org/");
+      assert.equal(await page.locator('#webrpg-shell a[data-wr-nav="detail"]').getAttribute("href"), "https://webrpg.org/en/game/fixture-game/");
+      assert.equal(logoRequested, false);
+      assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").dataset.logoError), "true");
+      assert.equal(await page.locator("#webrpg-shell .wr-logo-fallback").isVisible(), true);
       assert.deepEqual(errors, []);
       await context.close();
     }
