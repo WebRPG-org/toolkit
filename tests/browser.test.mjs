@@ -1092,12 +1092,15 @@ test("desktop: interleaved multi-button mouse gestures preserve per-button owner
 // runs actual WebRPG-org/index injectGameShell() with pinned toolkit@v1.1.0).
 const shellCssSource = fs.readFileSync(css, "utf8");
 const shellJsSource = fs.readFileSync(js, "utf8");
-const gameCssSource = "html,body{margin:0;background:#111}#GameCanvas{display:block;width:320px;height:240px}";
+// Realistic RPG Maker MV/MZ Graphics.js geometry: opaque canvas positioned
+// absolutely at z-index: 1 covering the viewport so any position:static shell
+// is covered and fails physical pointer/touch hit testing.
+const gameCssSource = "html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}#GameCanvas{position:absolute;top:0;left:0;right:0;bottom:0;margin:auto;width:100%;height:100%;z-index:1;display:block}";
 const logoPngBytes = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
   "base64",
 );
-const postLoadInlineLoader = `<script>(function(){var d=document,sh=d.getElementById("webrpg-shell");if(sh)sh.hidden=true;try{if(d.readyState==="loading")d.write("<template>");}catch(e){}function l(){if(d.getElementById("webrpg-shell-css"))return;var c=d.createElement("link");c.id="webrpg-shell-css";c.rel="stylesheet";c.href="/shell.css";c.onload=function(){var sh=d.getElementById("webrpg-shell");if(sh){sh.hidden=false;var im=sh.querySelector(".wr-logo img");if(im&&!im.getAttribute("src")&&im.dataset.wrSrc){im.onload=function(){if(im.naturalWidth)delete sh.dataset.logoError;};im.onerror=function(){sh.dataset.logoError="true";};im.src=im.dataset.wrSrc;if(im.complete&&im.naturalWidth)delete sh.dataset.logoError;}}if(d.getElementById("webrpg-shell-js"))return;var s=d.createElement("script");s.id="webrpg-shell-js";s.src="/shell.js";s.async=true;(d.body||d.documentElement).appendChild(s);};(d.head||d.documentElement).appendChild(c);}if(d.readyState==="complete"){setTimeout(l,0);}else{window.addEventListener("load",function(){setTimeout(l,0);},{once:true});}})();</script><script src="/shell.js" defer></script></template>`;
+const postLoadInlineLoader = `<script>(function(){var d=document,sh=d.getElementById("webrpg-shell");if(sh)sh.hidden=true;try{if(d.readyState==="loading")d.write("<template>");}catch(e){}function l(){if(d.getElementById("webrpg-shell-css"))return;var c=d.createElement("link");c.id="webrpg-shell-css";c.rel="stylesheet";c.href="/shell.css";c.onload=function(){var sh=d.getElementById("webrpg-shell");if(sh){sh.hidden=false;var im=sh.querySelector(".wr-logo img");if(im&&!im.getAttribute("src")&&im.dataset.wrSrc){im.onload=function(){if(im.naturalWidth)delete sh.dataset.logoError;};im.onerror=function(){sh.dataset.logoError="true";};im.src=im.dataset.wrSrc;if(im.complete&&im.naturalWidth)delete sh.dataset.logoError;}}if(d.getElementById("webrpg-shell-js"))return;var s=d.createElement("script");s.id="webrpg-shell-js";s.src="/shell.js";s.async=true;(d.body||d.documentElement).appendChild(s);};(d.head||d.documentElement).appendChild(c);}if(d.readyState==="complete"){setTimeout(l,0);}else{window.addEventListener("load",function(){setTimeout(l,0);},{once:true});}})();</script><svg width="0" height="0" aria-hidden="true"><title><link rel="stylesheet" href="/shell.css"></title></svg><script src="/shell.js" defer></script></template>`;
 
 function buildPostLoadFixture(engine, { restrictiveCsp = false } = {}) {
   const gameScript = engine === "mv"
@@ -1112,7 +1115,7 @@ function buildPostLoadFixture(engine, { restrictiveCsp = false } = {}) {
   const shellScript = restrictiveCsp
     ? `<script src="/shell.js" defer></script>`
     : postLoadInlineLoader;
-  return `<!doctype html><html><head><meta charset="utf-8">
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 ${cspMeta}
 <title>${engine.toUpperCase()} ${restrictiveCsp ? "CSP fallback" : "post-load"} fixture</title>
 <link rel="stylesheet" href="/game.css">
@@ -1151,13 +1154,13 @@ window.SceneManager = {
     window.__sceneManagerStarted = true;
     const canvas = document.createElement("canvas");
     canvas.id = "GameCanvas";
-    canvas.width = 320;
-    canvas.height = 240;
+    canvas.width = 816;
+    canvas.height = 624;
     document.body.appendChild(canvas);
     requestAnimationFrame(() => {
       const ctx = canvas.getContext("2d");
       ctx.fillStyle = "#2b6cb0";
-      ctx.fillRect(0, 0, 320, 240);
+      ctx.fillRect(0, 0, 816, 624);
       window.__firstFramePainted = true;
     });
   }
@@ -1187,13 +1190,13 @@ const mzEngineScript = `window.SceneManager = {
     window.__sceneManagerStarted = true;
     const canvas = document.createElement("canvas");
     canvas.id = "GameCanvas";
-    canvas.width = 320;
-    canvas.height = 240;
+    canvas.width = 816;
+    canvas.height = 624;
     document.body.appendChild(canvas);
     requestAnimationFrame(() => {
       const ctx = canvas.getContext("2d");
       ctx.fillStyle = "#2f855a";
-      ctx.fillRect(0, 0, 320, 240);
+      ctx.fillRect(0, 0, 816, 624);
       window.__firstFramePainted = true;
     });
   }
@@ -1244,12 +1247,60 @@ async function assertGameStartedAndPainted(page) {
     undefined,
     { timeout: 2500 },
   );
-  const pixelAlpha = await page.evaluate(() => {
+  const canvasInfo = await page.evaluate(() => {
     const canvas = document.getElementById("GameCanvas");
-    const data = canvas.getContext("2d").getImageData(160, 120, 1, 1).data;
-    return data[3];
+    const rect = canvas.getBoundingClientRect();
+    const style = getComputedStyle(canvas);
+    const data = canvas.getContext("2d").getImageData(408, 312, 1, 1).data;
+    return {
+      alpha: data[3],
+      position: style.position,
+      zIndex: Number(style.zIndex),
+      coversViewport: rect.left <= 1 && rect.top <= 1 && rect.right >= window.innerWidth - 1 && rect.bottom >= window.innerHeight - 1,
+    };
   });
-  assert.equal(pixelAlpha, 255);
+  assert.equal(canvasInfo.alpha, 255);
+  assert.equal(canvasInfo.position, "absolute");
+  assert.equal(canvasInfo.zIndex, 1);
+  assert.equal(canvasInfo.coversViewport, true);
+}
+
+async function physicalActivate(page, selector, containerSelector, isMobile) {
+  const hit = await page.evaluate(({ selector: sel, containerSelector: containerSel }) => {
+    const el = document.querySelector(sel);
+    const container = document.querySelector(containerSel);
+    if (!el || !container) return null;
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const topEl = document.elementFromPoint(x, y);
+    return {
+      x,
+      y,
+      width: r.width,
+      height: r.height,
+      hitTag: topEl?.tagName ?? null,
+      hitId: topEl?.id ?? null,
+      hitInsideTarget: Boolean(topEl && (topEl === el || el.contains(topEl))),
+      hitInsideContainer: Boolean(topEl && container.contains(topEl)),
+    };
+  }, { selector, containerSelector });
+  assert.ok(hit && hit.width > 0 && hit.height > 0, `expected visible bounding box for ${selector}`);
+  assert.equal(
+    hit.hitInsideContainer,
+    true,
+    `expected elementFromPoint(${hit.x}, ${hit.y}) for ${selector} to hit ${containerSelector}, got <${hit.hitTag}#${hit.hitId}>`,
+  );
+  assert.equal(
+    hit.hitInsideTarget,
+    true,
+    `expected elementFromPoint(${hit.x}, ${hit.y}) to hit ${selector}, got <${hit.hitTag}#${hit.hitId}>`,
+  );
+  if (isMobile) {
+    await page.touchscreen.tap(hit.x, hit.y);
+  } else {
+    await page.mouse.click(hit.x, hit.y);
+  }
 }
 
 async function assertLateShellControls(page, isMobile, { expectLogoLoaded = true } = {}) {
@@ -1258,7 +1309,14 @@ async function assertLateShellControls(page, isMobile, { expectLogoLoaded = true
     undefined,
     { timeout: 5500 },
   );
-  assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").hidden), false);
+  const shellStyle = await page.evaluate(() => {
+    const sh = document.getElementById("webrpg-shell");
+    const st = getComputedStyle(sh);
+    return { hidden: sh.hidden, position: st.position, zIndex: Number(st.zIndex) };
+  });
+  assert.equal(shellStyle.hidden, false);
+  assert.equal(shellStyle.position, "fixed");
+  assert.ok(shellStyle.zIndex > 1, `expected shell z-index > 1 above GameCanvas, got ${shellStyle.zIndex}`);
   if (expectLogoLoaded) {
     await page.waitForFunction(
       () => {
@@ -1270,15 +1328,35 @@ async function assertLateShellControls(page, isMobile, { expectLogoLoaded = true
       { timeout: 2500 },
     );
   }
-  await page.locator("#webrpg-shell > summary").click();
+  await physicalActivate(page, "#webrpg-shell > summary", "#webrpg-shell", isMobile);
   assert.equal(await page.locator("#webrpg-shell").getAttribute("open"), "");
   assert.equal(await page.locator('#webrpg-shell a[data-wr-nav="catalog"]').isVisible(), true);
   assert.equal(await page.locator('#webrpg-shell a[data-wr-nav="detail"]').isVisible(), true);
+  // Wait for menu open transition so link/button hit targets are settled above #GameCanvas.
+  await page.waitForFunction(
+    () => {
+      const sh = document.getElementById("webrpg-shell");
+      const link = sh.querySelector('a[data-wr-nav="catalog"]');
+      if (!link) return false;
+      const r = link.getBoundingClientRect();
+      const topEl = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return Boolean(topEl && (topEl === link || link.contains(topEl)));
+    },
+    undefined,
+    { timeout: 2500 },
+  );
   if (isMobile) {
-    await page.locator('[data-wr-action="gamepad"]').click();
-    assert.equal(await page.locator("#webrpg-touch-controls").isVisible(), true);
-    await page.locator('[data-wr-key="up"]').click();
-    await page.locator('[data-wr-key="ok"]').click();
+    await physicalActivate(page, '[data-wr-action="gamepad"]', "#webrpg-shell", true);
+    const controlsStyle = await page.evaluate(() => {
+      const el = document.getElementById("webrpg-touch-controls");
+      const st = getComputedStyle(el);
+      return { hidden: el.hidden, position: st.position, zIndex: Number(st.zIndex) };
+    });
+    assert.equal(controlsStyle.hidden, false);
+    assert.equal(controlsStyle.position, "fixed");
+    assert.ok(controlsStyle.zIndex > 1, `expected touch controls z-index > 1, got ${controlsStyle.zIndex}`);
+    await physicalActivate(page, '[data-wr-key="up"]', "#webrpg-touch-controls", true);
+    await physicalActivate(page, '[data-wr-key="ok"]', "#webrpg-touch-controls", true);
     const events = await page.evaluate(() => window.__padEvents);
     assert.ok(events.some((x) => x[0] === "keydown" && x[1] === "ArrowUp" && x[2] === 38));
     assert.ok(events.some((x) => x[0] === "keyup" && x[1] === "ArrowUp"));
@@ -1504,24 +1582,30 @@ test("CSP external fallback: restrictive meta CSP avoids inline violations, neve
   } finally { await browser.close(); }
 });
 
-test("CSP response header: default post-load markup keeps toolbar, menu, links, and virtual controls usable alongside MV/MZ paint", async () => {
+test("CSP response header: default post-load markup fetches shell.css and keeps toolbar, menu, links, and virtual controls clickable above covering MV/MZ canvas", async () => {
   const browser = await launch();
   try {
     const strictHeaderCsp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'";
     for (const scenario of [
       { engine: "mv", isMobile: false, contextOptions: { viewport: { width: 1100, height: 700 } } },
+      { engine: "mv", isMobile: true, contextOptions: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
+      { engine: "mz", isMobile: false, contextOptions: { viewport: { width: 1100, height: 700 } } },
       { engine: "mz", isMobile: true, contextOptions: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
     ]) {
       const context = await browser.newContext(scenario.contextOptions);
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
+      let cssRequested = false;
       let logoRequested = false;
       await routePostLoadFixture(page, {
         engine: scenario.engine,
         restrictiveCsp: false,
         responseHeaders: { "Content-Security-Policy": strictHeaderCsp },
-        cssHandler: (route) => route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: shellCssSource }),
+        cssHandler: (route) => {
+          cssRequested = true;
+          return route.fulfill({ status: 200, contentType: "text/css; charset=utf-8", body: shellCssSource });
+        },
         jsHandler: (route) => route.fulfill({ status: 200, contentType: "application/javascript; charset=utf-8", body: shellJsSource }),
         logoHandler: (route) => {
           logoRequested = true;
@@ -1530,6 +1614,11 @@ test("CSP response header: default post-load markup keeps toolbar, menu, links, 
       });
       await page.goto("https://game.test/");
       await assertGameStartedAndPainted(page);
+      assert.equal(cssRequested, true, "shell.css fallback must be requested under strict response-header CSP");
+      assert.equal(
+        await page.evaluate(() => document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)?.id),
+        "GameCanvas",
+      );
       await assertLateShellControls(page, scenario.isMobile, { expectLogoLoaded: false });
       assert.equal(await page.evaluate(() => document.getElementById("webrpg-shell").dataset.wrInitialized), "true");
       assert.equal(await page.locator('#webrpg-shell a[data-wr-nav="catalog"]').getAttribute("href"), "https://webrpg.org/");
