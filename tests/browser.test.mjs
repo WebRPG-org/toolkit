@@ -188,6 +188,22 @@ test("analytics: navigation, engine readiness and one foreground milestone", asy
     assert.equal(events.filter(e => e.name === "game_engaged" && e.data.milestone === 60).length, 1);
     assert.ok(events.some(e => e.name === "game_menu_open"));
     assert.ok(events.some(e => e.name === "game_return_catalog" && e.data.gameSlug === "fixture-game" && e.data.instanceId === "fixture-instance"));
+    // Every event of one page load has the same ID, and another load has its own.
+    const [playId, ...others] = new Set(events.map(e => e.data.playId));
+    assert.match(playId, /^[0-9a-f]{16}$/);
+    assert.deepEqual(others, []);
+    const again = await browser.newPage();
+    await again.setContent(fixture);
+    await again.evaluate(() => {
+      window.__events = [];
+      window.insightflare = { track: (name, data) => window.__events.push({ name, data }) };
+      document.querySelector("[data-wr-nav]").addEventListener("click", e => e.preventDefault());
+    });
+    await again.addScriptTag({ path: js });
+    await again.evaluate(() => document.querySelector("[data-wr-nav]").click());
+    const [first] = await again.evaluate(() => window.__events);
+    assert.match(first.data.playId, /^[0-9a-f]{16}$/);
+    assert.notEqual(first.data.playId, playId);
   } finally { await browser.close(); }
 });
 
