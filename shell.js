@@ -23,9 +23,18 @@
 
   // Optional analytics: never install a second tracker or bypass privacy settings.
   const toolkitVersion = "1.1.0";
+  // One random ID per page load, kept in memory only. Engagement time restarts on
+  // every load, so this is what its milestones can be added up by.
+  const playId = (() => {
+    try {
+      return Array.from(crypto.getRandomValues(new Uint8Array(8)),
+        (byte) => byte.toString(16).padStart(2, "0")).join("");
+    } catch { return undefined; }
+  })();
   const context = () => ({
     gameSlug: shell.dataset.game || undefined,
     instanceId: shell.dataset.instance || undefined,
+    playId,
     toolkitVersion,
   });
   function track(name, data = {}) {

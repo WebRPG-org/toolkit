@@ -53,4 +53,6 @@ The injector supplies data-game, data-instance and data-wr-nav. Navigation and
 tool interactions are low-frequency events. MV/MZ readiness is detected without
 patching the engine; engagement milestones (60/300/900/1800 seconds) count only
 focused visible map/battle time with recent trusted input. Unknown engines are
-not reported as ready. No keystrokes, input text, or raw error messages are sent.
+not reported as ready. `playId` is a random ID for one page load. It is never
+stored and tells nothing about the visitor: engagement time restarts on every
+load, so group its milestones by this ID to add up playing time. No keystrokes, input text, or raw error messages are sent.
